@@ -53,3 +53,12 @@ M6 · README.zh-CN.md、README.en-US.md、.github/workflows/verify.yml、tools/b
 - 测试服经用户授权布置。独立创造角色从空地放置两只普通木桶，并将 64 个原版圆石放入源桶第 0 槽。未使用管理指令，布置脚本未纳入机器人。私有坐标和 SQLite 库已忽略。
 - src/adapters/paper-endpoint.ts 核验回环地址、ViaProxy 和后端版本。src/adapters/paper-test.ts 支持 --nearby。src/adapters/paper-warehouse.ts 限定两个测试桶、固定站位、独立库。第一次 observe 读到两个 27 槽容器，64/0。单次显式 arm 后复读 64/0。使用共享 exact 规划精确槽点击，每个有效槽点击请求完整窗口同步，等待服务端 window_items 并核对槽位和游标。取出后重开 59/背包 5，投放后重开 5/背包 0，再核源桶 59。断开后独立 observe 仍为 59/5，其他槽全空，背包和游标为空。
 - 实库三轮 COMPLETE，唯一任务 COMPLETED，planned/taken/deposited 均为 5，TAKE 7/7、PUT 2/2，预留 0，integrity_check ok，foreign_key_check 无行。可用 npm run test:paper:scan 只读复核。A10 的单源拆分路径有实服证据，未覆盖同物品多源槽。以上补充先前的被动联机记录。限定试验不授予常驻机器人写权限。
+
+## Paper 26.4.1 第二测试区
+
+- 使用单独的本机配置和数据库，测试入口 src/adapters/paper-warehouse.ts、src/adapters/paper-pair.ts。独立创造角色布置普通单箱、双箱和 64+8 圆石后退出。临时布置脚本已清理。
+- A02/A04 子项。确认同向左右半箱互相匹配，对应同一 54 槽实例。实际四邻接平地路径单程 4 格，进入测试区并返回待命点。未测试复杂绕障。
+- A08/A46 子项。另一普通角色位于测试箱附近时，运行在移动及开箱前以 PLAYER_ACTIVE 退出，两箱均标记占用。该角色离开后，重跑等待冷却并完成只读盘点。没有覆盖点击过程中玩家改箱。
+- A06/A10/A12/A51 子项。27 槽源箱第 0 槽 64 取 5，第 3 槽 8 未动。确认取出后结束连接代 3，撤销点击许可，连接代 4 核验身份、区块、库存、空游标与任务。源箱 59+8，双箱两侧读出空，运输槽 5，仅执行 PUT。投放后两侧均读到 5，运输区清空。唯一流水 COMPLETED，7 次取出相关点击与 2 次存入相关点击均获整窗回包。零残余预留，integrity_check ok，外键检查无异常。
+- 有限场景仅在本机离线认证的测试服验证。连接中断由测试程序主动安排在已确认安全点。未验证崩溃、服务器回滚、未知游标或未确认点击后的自动恢复，不开放常驻实服写入。
+- 最终 npm run test:paper:pair 和 npm run test:paper:scan 独立重登只读复核成功，新箱 59+8 与 5，旧木桶 59 与 5。npm run verify、npm run demo 通过，离线测试 40 项。

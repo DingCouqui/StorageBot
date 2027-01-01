@@ -188,7 +188,10 @@ const recovery = z.strictObject({
   maxInFlightProbes: z.literal(1),
   delayMs: z.record(id, z.tuple([n, n])),
 });
-export function config(e: NodeJS.ProcessEnv = {}) {
+export function config(
+  e: NodeJS.ProcessEnv = {},
+  profile: "local" | "local.pair" = "local",
+) {
   const mode = z
       .enum(["sim", "live", "observe"])
       .parse(e.STORAGEBOT_MODE ?? "sim"),
@@ -216,7 +219,7 @@ export function config(e: NodeJS.ProcessEnv = {}) {
       "MC_AUTH/MC_PORT",
     );
     check(
-      resolve(path) === resolve("config/local.yaml") &&
+      resolve(path) === resolve("config/" + profile + ".yaml") &&
         resolve(db) !== resolve("data/demo.sqlite"),
       "STORAGEBOT_CONFIG/DB",
     );

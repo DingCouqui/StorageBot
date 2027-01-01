@@ -57,3 +57,9 @@ Run npm run test:paper from this project. The dedicated offline test identity us
 An independent fixture character prepared two ordinary barrels on the local test world. With the private config/local.yaml in place, run `npm run test:paper:scan` to inspect both barrels from the designated standing position. Opening a barrel affects the game. This command issues no item clicks. Keep the player away and the transport inventory empty. Preserve data/paper-test-2641.sqlite and its operation history.
 
 The isolated paper-warehouse test transferred five cobblestone from a stack of 64. It does not enable general live automation. Chests, walking, player interference and mid-transfer disconnects remain unverified.
+
+### Single chest, double chest and in-transit reconnection
+
+Use `npm run test:paper:pair` for a read-only inspection of the second local test area. The bot walks the approved flat route, opens the single chest and both halves of the double chest, then returns home. It issues no item clicks. This requires the private config/local.pair.yaml, data/paper-pair-2641.sqlite and the same local Paper and ViaProxy services. Stay at least five blocks away from both containers. After PLAYER_ACTIVE the next inspection waits for cooldown. Never run another session with the same account concurrently.
+
+The one-shot test left 59 and 8 cobblestone in source slots 0 and 3 and five in destination slot 0. Only a same-process reconnect after confirmed withdrawal with an empty cursor was tested. Preserve the database and do not replay withdrawal.
