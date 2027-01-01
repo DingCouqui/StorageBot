@@ -190,7 +190,7 @@ const recovery = z.strictObject({
 });
 export function config(
   e: NodeJS.ProcessEnv = {},
-  profile: "local" | "local.pair" = "local",
+  profile: "local" | "local.pair" | "local.sort" = "local",
 ) {
   const mode = z
       .enum(["sim", "live", "observe"])

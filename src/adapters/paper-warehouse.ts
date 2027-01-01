@@ -1,3 +1,4 @@
+import { confirmedPaperLeg } from "./paper-click.js";
 import {
   pairTopology,
   stand,
@@ -14,7 +15,7 @@ import { testEndpoint } from "./paper-endpoint.js";
 import { check, config, walk } from "../config.js";
 import { Store } from "../store.js";
 import { World, snap, type Box } from "../world.js";
-import { coords, fields, exact, type ClickPort } from "./mineflayer.js";
+import { coords, fields } from "./mineflayer.js";
 
 async function main() {
   const args = process.argv.slice(2);
@@ -306,78 +307,20 @@ async function main() {
         win.id === x.id
       );
     };
-    const port: ClickPort = {
-      current: () => inspect(a),
-      valid,
-      intent(slot, button, expected, cursor) {
-        check(valid() && (slot === 0 || slot === cap), "REVOKED");
-        db.run(
-          "insert into transfer_steps values(?,?,?,?,null,?,null)",
-          task,
-          ++seq,
-          take ? "TAKE" : "PUT",
-          w.now(),
-          JSON.stringify({
-            slot,
-            button,
-            before: inspect(a),
-            expected: snap(expected),
-            cursor,
-          }),
-        );
-      },
-      async serverObservation(signal) {
-        const [p] = await once(bot._client, "window_items", { signal });
-        check(
-          p.windowId === win.id &&
-            p.items.length === cap + 36 &&
-            p.carriedItem !== undefined &&
-            valid(),
-          "ACK_UNKNOWN",
-        );
-        return structuredClone(inspect(a));
-      },
-      async clickWindow(slot, mouseButton, mode) {
-        check(valid() && (slot === 0 || slot === cap) && mode === 0, "REVOKED");
-        // Request an authoritative full container resync on the actual in-window click.
-        // No client slot prediction, outside-window clicks or extra probe clicks.
-        bot._client.write("window_click", {
-          windowId: win.id,
-          stateId: -1,
-          slot,
-          mouseButton,
-          mode,
-          changedSlots: [],
-          cursorItem: null,
-        });
-      },
-      confirm() {
-        check(valid(), "REVOKED");
-        check(
-          db.run(
-            "update transfer_steps set confirmed_ms=?,after_json=? where task_id=? and seq=? and confirmed_ms is null",
-            w.now(),
-            JSON.stringify(inspect(a)),
-            task,
-            seq,
-          ).changes === 1,
-        );
-      },
-    };
-    db.run(
-      "update transfers set phase=? where task_id=?",
-      take ? "WITHDRAWING" : "DEPOSITING",
+    seq = await confirmedPaperLeg({
+      bot,
+      w,
+      db,
       task,
-    );
-    await exact(
-      port,
-      cap,
-      0,
-      0,
-      5,
+      seq,
+      a,
       take,
-      AbortSignal.any([abort.signal, AbortSignal.timeout(8000)]),
-    );
+      index: 0,
+      count: 5,
+      signal: abort.signal,
+      inspect,
+      valid,
+    });
     check(!win.selectedItem && valid(), "CURSOR_OCCUPIED");
     win.close();
     await delay(450);

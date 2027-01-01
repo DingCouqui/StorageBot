@@ -62,7 +62,8 @@
     "restore": "tsx src/main.ts restore",
     "test:paper": "tsx src/adapters/paper-test.ts --test-26.4.1",
     "test:paper:scan": "tsx src/adapters/paper-warehouse.ts observe",
-    "test:paper:pair": "tsx src/adapters/paper-warehouse.ts pair observe"
+    "test:paper:pair": "tsx src/adapters/paper-warehouse.ts pair observe",
+    "test:paper:sort": "tsx src/adapters/paper-sort.ts observe"
   },
   "overrides": {
     "uuid": "11.1.1"

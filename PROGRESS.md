@@ -62,3 +62,11 @@ M6 · README.zh-CN.md、README.en-US.md、.github/workflows/verify.yml、tools/b
 - A06/A10/A12/A51 子项。27 槽源箱第 0 槽 64 取 5，第 3 槽 8 未动。确认取出后结束连接代 3，撤销点击许可，连接代 4 核验身份、区块、库存、空游标与任务。源箱 59+8，双箱两侧读出空，运输槽 5，仅执行 PUT。投放后两侧均读到 5，运输区清空。唯一流水 COMPLETED，7 次取出相关点击与 2 次存入相关点击均获整窗回包。零残余预留，integrity_check ok，外键检查无异常。
 - 有限场景仅在本机离线认证的测试服验证。连接中断由测试程序主动安排在已确认安全点。未验证崩溃、服务器回滚、未知游标或未确认点击后的自动恢复，不开放常驻实服写入。
 - 最终 npm run test:paper:pair 和 npm run test:paper:scan 独立重登只读复核成功，新箱 59+8 与 5，旧木桶 59 与 5。npm run verify、npm run demo 通过，离线测试 40 项。
+
+## Paper 26.4.1 第三测试区 · 分类与在途改箱
+
+- 经本机 ViaProxy，独立测试角色布置主世界 (3..7, -60, 0) 的 5 个木桶。依次为 OVER、ROCK、IN、EX、FREE。机器人在 (5, -60, 2) 操作。测试入口 src/adapters/paper-sort.ts 调用 World.plan，src/adapters/paper-click.ts 复用逐次点击确认。配置和 SQLite 保存在本机。实服写入限定在明确授权的测试阶段，预期清单仅校验计划，不能作为任意仓库的常驻执行器。
+- 初扫 ROCK 27×64 圆石，FREE 空且无分类。IN 的 7 个橡木原木触发 FREE 绑定 logs，重登仍保留。9 个圆石进入 OVER，4 个没有匹配规则的原版燧石进入 EX。
+- A11 子项。取出 IN 第 4 格的 6 个云杉原木并确认在途后，在放入之前安排第二个客户端进入。检测到附近玩家时暂停，期间仅有 2 次已确认取货点击。玩家把 3 个白桦原木放进 FREE 第 2 格后离开。冷却 30 秒后复查源桶、背包与目标桶，按容量重新选择第 3 格，更新在途任务并放入。重开核对 7、3、6，未重复取出。此处为受控时点，未测试同一点击发出至回包间的并发修改。
+- 石料仍满时无后续计划。独立角色从 ROCK 第 27 格取走 64 个圆石并保留。下一轮规划将 OVER 的 9 个圆石放入该格，ROCK 共 1,673，OVER 与 IN 清空。未覆盖 A07 的溢出区也满或运输区已满。
+- 5 笔 COMPLETED，20/20 点击获整窗确认，零预留，SQLite integrity_check ok，foreign_key_check 无异常。npm run test:paper:sort 独立重登复查 5 桶与空运输区，next null。python tools/check_contract.py、npm run verify（40 项测试及 5 组演示）、npm run demo 均通过。以上为本机离线认证的有限实服验证。

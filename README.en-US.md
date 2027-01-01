@@ -63,3 +63,9 @@ The isolated paper-warehouse test transferred five cobblestone from a stack of 6
 Use `npm run test:paper:pair` for a read-only inspection of the second local test area. The bot walks the approved flat route, opens the single chest and both halves of the double chest, then returns home. It issues no item clicks. This requires the private config/local.pair.yaml, data/paper-pair-2641.sqlite and the same local Paper and ViaProxy services. Stay at least five blocks away from both containers. After PLAYER_ACTIVE the next inspection waits for cooldown. Never run another session with the same account concurrently.
 
 The one-shot test left 59 and 8 cobblestone in source slots 0 and 3 and five in destination slot 0. Only a same-process reconnect after confirmed withdrawal with an empty cursor was tested. Preserve the database and do not replay withdrawal.
+
+### Paper 26.4.1 sorting area
+
+Run `npm run test:paper:sort` to inspect five barrels from the home position through the local ViaProxy setup. Keep the original private `config/local.sort.yaml` and `data/paper-sort-2641.sqlite`. Empty the bot’s hands and inventory, keep other players more than five blocks from the barrels, and use only one session for this account.
+
+The final survey found empty input and overflow barrels, 1,673 cobblestone in stone storage and 4 flint in the exception barrel. The dynamically assigned logs barrel held 7 oak, 3 birch and 6 spruce logs in its first three slots. Expect `next null` if unchanged. Preserve the database and category assignment. The command only surveys the area and never replays the transfers.
