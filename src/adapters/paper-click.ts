@@ -14,6 +14,7 @@ export async function confirmedPaperLeg(options: {
   seq: number;
   a: Box;
   take: boolean;
+  returning?: boolean;
   index: number;
   count: number;
   signal: AbortSignal;
@@ -35,7 +36,7 @@ export async function confirmedPaperLeg(options: {
         "insert into transfer_steps values(?,?,?,?,null,?,null)",
         task,
         ++seq,
-        take ? "TAKE" : "PUT",
+        take ? "TAKE" : options.returning ? "RETURN" : "PUT",
         w.now(),
         JSON.stringify({
           slot,

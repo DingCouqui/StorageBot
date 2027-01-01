@@ -52,12 +52,17 @@ export const keys = (a: Box, i?: number, s?: Stack) => [
 ];
 export class World {
   resident?: import("./adapters/resident.js").Resident;
-  recheckTransfer() {
+  manual?: { task: string; reason: string; expires: number; epoch: number };
+  probeRequest?: { id: string; epoch: number };
+  recheckTransfer(manual?: { task: string; reason: string }) {
+    if (this.manual && this.manual.expires <= this.now())
+      this.manual = undefined;
     const s = this.db,
       g = this.safety;
     check(
       this.c.mode === "live" &&
         !this.busy &&
+        !this.manual &&
         g.latch === "REVIEW" &&
         !this.resident?.windowOpen,
       "NOT_READY",
@@ -78,12 +83,28 @@ export class World {
           "select id from tasks where status in ('RUNNING','REVIEW') and id<>? union select id from survival_actions where state in ('INTENT','REVIEW') union select id from death_cases where phase not in ('CLOSED','VERIFIED')",
           id,
         ) &&
-          !s.one(
-            "select 1 from transfer_steps where task_id=? and confirmed_ms is null",
-            id,
-          ),
+          (manual ||
+            !s.one(
+              "select 1 from transfer_steps where task_id=? and confirmed_ms is null",
+              id,
+            )),
         "NOT_READY",
       );
+      if (manual) {
+        check(
+          manual.task === id &&
+            ["RESTORED_SOURCE", "RECONCILED_EXTERNALLY"].includes(
+              manual.reason,
+            ),
+          "STALE_PLAN",
+        );
+        this.manual = {
+          ...manual,
+          expires: this.now() + 120000,
+          epoch: g.epoch,
+        };
+        return;
+      }
       s.run(
         "update tasks set status='WAITING',updated_ms=?,recovery_state='RECOVERING' where id=?",
         this.now(),
@@ -588,7 +609,7 @@ export class World {
       });
     }
     for (const r of this.db.rows(
-      "select variant_id,sum(taken-deposited) qty from transfers where taken>deposited and not exists (select 1 from transfer_steps r where r.task_id=transfers.task_id and r.action='RETURN' and confirmed_ms is not null) group by variant_id",
+      "select variant_id,sum(taken-deposited) qty from transfers where taken>deposited and phase!='CANCELLED' group by variant_id",
     )) {
       const v = out.get(r.variant_id);
       if (v) v.inTransit = r.qty;

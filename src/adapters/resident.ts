@@ -95,10 +95,13 @@ export class Resident {
     );
   }
   async bind() {
+    const restored = this.db.resumeIdentity;
+    this.db.resumeIdentity = "";
     const e = this.env;
     if (
       this.w.c.mode !== "live" ||
-      e.STORAGEBOT_ALLOW_WRITE !== "true" ||
+      e.MC_HOST !== "127.0.0.1" ||
+      Number(e.MC_PORT) !== 25568 ||
       e.MC_VERSION !== "26.1" ||
       e.MC_AUTH !== "offline" ||
       ["paper-test-2641", "paper-pair-2641", "paper-sort-2641"].some(
@@ -128,6 +131,17 @@ export class Resident {
         this.bot.player.uuid,
       ]);
       if (this.g.sessionIdentity !== this.identity) this.g.intent = false;
+      if (
+        this.eligible &&
+        restored === this.identity &&
+        this.g.latch === "NONE" &&
+        this.w.c.r.authorization === "PERSISTENT" &&
+        !this.db.one(pendingSQL) &&
+        !this.db.one("select 1 from reservations")
+      ) {
+        this.g.sessionIdentity = this.identity;
+        this.g.intent = true;
+      }
     } catch {
       if (this.port.current()) this.g.intent = false;
     }
@@ -188,10 +202,32 @@ export class Resident {
   }
   survey(id: string) {
     if (!this.eligible) return;
-    this.qualified = !!this.db.one(
+    const complete = !!this.db.one(
       "select 1 from scan_sessions where id=? and state='COMPLETE' and json_extract(coverage_json,'$.scope')='all'",
       id,
     );
+    // Only a previously qualified connection may continue outside isolated containers.
+    if (!complete && this.qualified) {
+      const coverage = JSON.parse(
+        this.db.one("select coverage_json from scan_sessions where id=?", id)
+          .coverage_json,
+      );
+      const missing = [...coverage.failed, ...coverage.unloaded];
+      if (
+        missing.length &&
+        !coverage.unresolved.length &&
+        missing.every((label) =>
+          this.g.blocks.some(
+            (b) =>
+              b.scope === "CONTAINER" &&
+              b.scope_key === this.w.boxes.find((d) => d.id === label)?.uid &&
+              b.operation === "TRANSFER",
+          ),
+        )
+      )
+        return;
+    }
+    this.qualified = complete;
     if (!this.qualified) this.g.armed = false;
     if (this.qualified && this.g.intent && !this.g.armed && this.ready())
       this.arm();
@@ -364,8 +400,9 @@ export class Resident {
     x: Stack,
     take: boolean,
     seq: number,
+    returning = false,
   ) {
-    const target = take ? a : b,
+    const target = take || returning ? a : b,
       win = this.bot.currentWindow;
     const av = a.version,
       bv = b.version,
@@ -378,7 +415,9 @@ export class Resident {
         this.bot.currentWindow === win &&
         this.leased(task, a, b) &&
         this.permitted(a, i, x, "WITHDRAW") &&
-        this.permitted(b, j, x, "DEPOSIT") &&
+        (returning
+          ? this.permitted(a, i, x, "DEPOSIT") && !this.port.nearby(b)
+          : this.permitted(b, j, x, "DEPOSIT")) &&
         a.version === av &&
         b.version === bv &&
         da === a.dirty &&
@@ -403,7 +442,8 @@ export class Resident {
       seq,
       a: target,
       take,
-      index: take ? i : j,
+      returning,
+      index: take || returning ? i : j,
       count: x.count,
       signal: this.port.signal,
       inspect: this.inspect,
@@ -675,6 +715,156 @@ export class Resident {
     this.renew(task, a, c);
     return true;
   }
+  async settle() {
+    const w = this.w,
+      s = this.db,
+      g = this.g,
+      request = w.manual;
+    if (!request || w.busy) return;
+    w.busy = true;
+    try {
+      this.port.guard();
+      const r = this.row();
+      check(
+        this.identity &&
+          this.port.current() &&
+          g.connected &&
+          g.latch === "REVIEW" &&
+          r &&
+          r.task_id === request.task &&
+          r.phase === "REVIEW" &&
+          r.config_version === w.c.version &&
+          !this.windowOpen &&
+          this.inventory(null),
+        "NOT_READY",
+      );
+      const p: Payload = JSON.parse(r.payload_json),
+        a = w.box(r.src),
+        b = w.box(r.dst);
+      check(
+        p.driver === driver &&
+          p.binding === this.identity &&
+          p.sourceGeneration === a.generation &&
+          p.destinationGeneration === b.generation &&
+          p.ruleRevision === w.revision,
+        "BINDING",
+      );
+      const boxes = [...new Set([a, b])];
+      const baseline = new Map<string, string>();
+      for (let pass = 0; pass < 2; pass++)
+        for (const box of boxes) {
+          check(
+            await this.port.visit(box, true, async () =>
+              this.openInventory(box, null),
+            ),
+            "READ_FAILED",
+          );
+          const state = JSON.stringify([
+            box.dirty,
+            box.version,
+            snap(box.slots),
+          ]);
+          if (pass) check(baseline.get(box.uid) === state, "CHANGED");
+          else baseline.set(box.uid, state);
+        }
+      this.port.guard();
+      check(
+        w.manual === request &&
+          this.inventory(null) &&
+          boxes.every(
+            (d) => w.fresh(d) && this.port.topology(d) && !this.port.nearby(d),
+          ),
+        "CHANGED",
+      );
+      if (request.reason === "RESTORED_SOURCE")
+        check(
+          equal(snap(a.slots), JSON.parse(r.before_json).src),
+          "SOURCE_CHANGED",
+        );
+      s.tx(() => {
+        const resolution = {
+          reason: request.reason,
+          at: w.now(),
+          src: snap(a.slots),
+          dst: snap(b.slots),
+          priorError: r.error_code,
+        };
+        check(
+          s.run(
+            "update tasks set status='FAILED',error_code='MANUAL_SETTLEMENT',payload_json=?,updated_ms=?,recovery_state=null where id=? and status='REVIEW'",
+            JSON.stringify({ ...p, resolution }),
+            w.now(),
+            r.task_id,
+          ).changes === 1,
+        );
+        check(
+          s.run(
+            "update transfers set phase='CANCELLED' where task_id=? and phase='REVIEW'",
+            r.task_id,
+          ).changes === 1,
+        );
+        s.run("delete from reservations where task_id=?", r.task_id);
+        g.stop("PAUSE");
+      });
+      this.qualified = false;
+      w.bag = null;
+      this.verifiedCargo = "";
+    } catch (err) {
+      if (this.port.current()) {
+        const reason =
+          err instanceof Error &&
+          [
+            "NOT_READY",
+            "BINDING",
+            "READ_FAILED",
+            "CHANGED",
+            "SOURCE_CHANGED",
+            "SCAN_CANCELLED",
+          ].includes(err.message)
+            ? err.message
+            : "CHECK_FAILED";
+        s.run(
+          "update tasks set payload_json=json_set(payload_json,'$.lastReview',?),updated_ms=? where id=? and status='REVIEW'",
+          reason,
+          w.now(),
+          request.task,
+        );
+      }
+    } finally {
+      if (this.port.current()) {
+        w.manual = undefined;
+        w.busy = false;
+      }
+    }
+  }
+  private async returnToSource(
+    r: Row,
+    a: Box,
+    b: Box,
+    x: Stack,
+    left: Baseline["src"],
+    seq: number,
+  ) {
+    const i = r.src_slot;
+    const opened = await this.port.visit(a, true, async () => {
+      this.authorized();
+      this.openInventory(a, x);
+      check(
+        a !== b &&
+          equal(snap(a.slots), left) &&
+          capacity(x, a.slots[i]) >= x.count &&
+          this.permitted(a, i, x, "DEPOSIT"),
+        "RETURN_UNSAFE",
+      );
+      if (this.port.nearby(b)) {
+        this.wait(r.task_id, "PLAYER_ACTIVE");
+        return;
+      }
+      this.renew(r.task_id, a, b);
+      await this.leg(r.task_id, a, b, i, r.dst_slot, x, false, seq, true);
+    });
+    if (!opened) this.wait(r.task_id, "SOURCE_UNAVAILABLE");
+  }
   private async reconcile(r: Row) {
     const s = this.db,
       w = this.w,
@@ -717,6 +907,7 @@ export class Resident {
     }
     const count = Number(base.src[i]![1]),
       taken = count === n ? 2 : n + 2;
+    const returned = steps[taken]?.action === "RETURN";
     check(
       (steps.length === taken || steps.length === taken + 2) &&
         steps.every(
@@ -724,7 +915,7 @@ export class Resident {
             q.seq === k + 1 &&
             q.confirmed_ms != null &&
             q.after_json &&
-            q.action === (k < taken ? "TAKE" : "PUT"),
+            q.action === (k < taken ? "TAKE" : returned ? "RETURN" : "PUT"),
         ),
       "ACK_UNKNOWN",
     );
@@ -744,7 +935,10 @@ export class Resident {
       const final = JSON.parse(steps.at(-1)!.after_json);
       check(
         !final.cursor &&
-          equal(snap(final.slots), [...right, ...snap(one(null))]),
+          equal(snap(final.slots), [
+            ...(returned ? base.src : right),
+            ...snap(one(null)),
+          ]),
         "ACK_UNKNOWN",
       );
     }
@@ -771,17 +965,31 @@ export class Resident {
         true,
         async () => this.openInventory(a, cargo),
         task,
-        put && a === b ? right : left,
+        returned ? base.src : put && a === b ? right : left,
       ))
     ) {
       this.wait(task, "SOURCE_UNAVAILABLE");
       return;
     }
     check(
-      equal(snap(a.slots), put && a === b ? right : left) &&
-        this.inventory(cargo),
+      equal(
+        snap(a.slots),
+        returned ? base.src : put && a === b ? right : left,
+      ) && this.inventory(cargo),
       "SOURCE_CHANGED",
     );
+    if (returned) {
+      check(r.taken === n && a !== b, "RETURN_UNKNOWN");
+      s.tx(() => {
+        this.finish(r, false);
+        s.run(
+          "update tasks set status='FAILED',error_code='RETURNED' where id=?",
+          task,
+        );
+      });
+      this.retryAt = w.now() + 15000;
+      return;
+    }
     if (!put) {
       s.run(
         "update transfers set taken=planned,phase='IN_TRANSIT' where task_id=?",
@@ -870,7 +1078,7 @@ export class Resident {
     });
     if (!opened) this.wait(task, "DESTINATION_UNAVAILABLE");
     else if (full && !(await this.redirect(r, p, base, a, b)))
-      this.wait(task, "NO_CAPACITY", 15000);
+      await this.returnToSource(r, a, b, x, left, taken);
   }
 
   private wait(task: string, reason: string, ms = 3000) {

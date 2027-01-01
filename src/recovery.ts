@@ -93,6 +93,7 @@ export class Safety {
     this.arm();
   }
   stop(latch = "NONE") {
+    this.store.resumeIdentity = "";
     this.sessionIdentity = "";
     this.armed = this.intent = false;
     this.epoch++;
@@ -131,7 +132,7 @@ export class Safety {
           "ALL",
           op,
           "OPEN",
-          ...(["WITHDRAW", "DEPOSIT"].includes(op) ? ["READ"] : []),
+          ...(["WITHDRAW", "DEPOSIT"].includes(op) ? ["READ", "TRANSFER"] : []),
         ].includes(b.operation),
     );
   }
@@ -242,6 +243,7 @@ export class Safety {
       });
       const pass = await read().catch(() => false),
         end = this.now();
+      if (!s.db.open) return;
       this.budget.push([end, Math.max(1, end - t)]);
       s.tx(() => {
         const stale =

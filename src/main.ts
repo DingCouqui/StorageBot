@@ -1,4 +1,5 @@
 import Database from "better-sqlite3";
+import { closeResident } from "./live-grant.js";
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { createServer } from "node:net";
@@ -223,6 +224,11 @@ async function main() {
               a === "add" ? undefined : b,
             ),
           );
+      } else if (
+        cmd === "settle" &&
+        line === "settle " + a + " " + b + " CONFIRM"
+      ) {
+        world.recheckTransfer({ task: a, reason: b });
       } else if (cmd === "recheck" && c.mode === "live") {
         world.recheckTransfer();
         app.queue.add("SCAN");
@@ -245,9 +251,10 @@ async function main() {
         world.boxes.every((x) => world.fresh(x))
       )
         g.arm();
-      else if (["pause", "stop"].includes(cmd) && g.latch !== "REVIEW")
-        g.stop(cmd.toUpperCase());
-      else if (cmd === "resume" && ["PAUSE", "STOP"].includes(g.latch))
+      else if (["pause", "stop"].includes(cmd)) {
+        world.manual = undefined;
+        if (g.latch !== "REVIEW") g.stop(cmd.toUpperCase());
+      } else if (cmd === "resume" && ["PAUSE", "STOP"].includes(g.latch))
         g.stop();
       else console.log(l.help);
     } catch {
@@ -259,13 +266,25 @@ async function main() {
     if (exiting) return;
     exiting = true;
     clearInterval(timer);
+    const save =
+      world.safety.armed &&
+      world.resident?.ready() &&
+      !world.bag &&
+      !world.safety.blocks.length
+        ? world.safety.sessionIdentity
+        : "";
     world.safety.disconnect();
     obs?.close();
     rl?.close();
     app.io.close(() => {
-      db.db.close();
-      accountLock?.close();
-      lock.close();
+      try {
+        closeResident(db, world.safety.intent ? save : "");
+      } catch {
+        log.error({ code: "GRANT_NOT_SAVED" });
+      } finally {
+        accountLock?.close();
+        lock.close();
+      }
     });
   };
   process.on("SIGINT", close);

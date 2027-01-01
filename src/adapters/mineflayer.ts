@@ -295,7 +295,10 @@ export class Observer {
         data(version).version.minecraftVersion === version,
       "MC_VERSION",
     );
-    if (g.latch !== "NONE") {
+    if (
+      g.latch !== "NONE" &&
+      !(g.latch === "REVIEW" && w.manual && w.manual.expires > w.now())
+    ) {
       setTimeout(() => this.start(), 1000).unref();
       return;
     }
@@ -336,6 +339,7 @@ export class Observer {
       if (!current()) return;
       this.generation++;
       this.bot = undefined;
+      w.manual = undefined;
       w.busy = false;
       w.resident = undefined;
       this.self.clear();
@@ -475,17 +479,25 @@ export class Observer {
     const w = this.w,
       g = w.safety,
       wh = w.c.warehouse;
+    const manualRead = () =>
+      g.latch === "REVIEW" &&
+      !!w.manual &&
+      w.manual.epoch === g.epoch &&
+      w.busy &&
+      w.manual.expires > w.now() &&
+      !g.armed &&
+      !g.intent;
     const guard = () => {
       if (
         !current() ||
-        g.latch !== "NONE" ||
+        (g.latch !== "NONE" && !manualRead()) ||
         (this.session && !this.session.current)
       )
         throw Error("SCAN_CANCELLED");
       check(
         current() &&
           this.safe(bot) &&
-          g.latch === "NONE" &&
+          (g.latch === "NONE" || manualRead()) &&
           bot.health > 12 &&
           !this.life.danger &&
           bot.food > 6 &&
@@ -529,11 +541,29 @@ export class Observer {
     };
     const connection = new AbortController();
     bot.once("end", () => connection.abort());
+    const localBlock = (a: Box) =>
+      g.blocks.find(
+        (b) =>
+          b.scope === "CONTAINER" &&
+          b.scope_key === a.uid &&
+          b.operation === "TRANSFER",
+      );
+    const isolate = (a: Box, reason: string) => {
+      if (!w.manual && !localBlock(a))
+        g.record("CONTAINER", a.uid, "TRANSFER", reason, a.cool);
+    };
+    let probing = "";
     const visit: Visit = async (a, force, action, task = null, expected) => {
       guard();
+      if (!manualRead() && a.uid !== probing && localBlock(a)) {
+        if (a.active && !nearby(a)) w.event(a, false);
+        return false;
+      }
       let verified = false;
       const unavailable = (state: string) => {
         a.ok = false;
+        if (state === "UNLOADED" || state === "UNREACHABLE")
+          isolate(a, state === "UNLOADED" ? "UNLOADED" : "PATH_BLOCKED");
         w.db.run(
           "update containers set sync_state='STALE',availability=? where id=?",
           state,
@@ -559,6 +589,7 @@ export class Observer {
       }
       if (nearby(a)) {
         if (!a.active) w.event(a, true);
+        isolate(a, "PLAYER_ACTIVE");
         return false;
       }
       if (a.active) {
@@ -592,13 +623,17 @@ export class Observer {
             guard();
             if (nearby(a)) {
               w.event(a, true);
+              isolate(a, "PLAYER_ACTIVE");
               break steps;
             }
-            check(
-              floor(step) &&
-                w.now() < until &&
-                bot.entity.position.distanceTo(at) < 1.35,
-            );
+            if (
+              !floor(step) ||
+              w.now() >= until ||
+              bot.entity.position.distanceTo(at) >= 1.35
+            ) {
+              unavailable("UNREACHABLE");
+              return false;
+            }
             await bot.lookAt(at.offset(0, 1.62, 0), true);
             guard();
             bot.setControlState("forward", true);
@@ -701,7 +736,8 @@ export class Observer {
           current() &&
           Object.is(bot.currentWindow, win) &&
           !win.selectedItem &&
-          (!action ||
+          (manualRead() ||
+            !action ||
             !w.db.one(
               "select 1 from transfer_steps s join transfers t on t.task_id=s.task_id where s.confirmed_ms is null and t.phase not in ('COMPLETED','CANCELLED')",
             ))
@@ -738,6 +774,12 @@ export class Observer {
     let nextFull = 0;
     await delay(1500);
     while (current()) {
+      if (w.manual && w.manual.expires <= w.now()) w.manual = undefined;
+      if (g.latch === "REVIEW" && w.manual && this.vitalsAt) {
+        await resident.settle();
+        await delay(500);
+        continue;
+      }
       if (g.latch !== "NONE") {
         await delay(500);
         continue;
@@ -753,6 +795,49 @@ export class Observer {
         continue;
       }
       guard();
+      const due = g.blocks
+        .filter(
+          (r) =>
+            r.scope === "CONTAINER" &&
+            r.operation === "TRANSFER" &&
+            r.policy === "AUTO" &&
+            r.due_ms !== null &&
+            r.due_ms <= w.now(),
+        )
+        .sort((a, b) => a.due_ms - b.due_ms);
+      const available = due.filter((r) =>
+        w.boxes.some((a) => a.uid === r.scope_key && w.now() >= a.cool),
+      );
+      const probe =
+        available.find(
+          (r) =>
+            r.id === w.probeRequest?.id && r.epoch === w.probeRequest?.epoch,
+        ) ?? available[0];
+      if (probe && !bot.currentWindow && !w.busy && !g.busy) {
+        const a = w.box(probe.scope_key);
+        let failure: unknown;
+        try {
+          probing = a.uid;
+          await g.probe(probe.id, probe.epoch, async () => {
+            try {
+              if (nearby(a) || !g.allows(keys(a), "READ")) return false;
+              return (await visit(a, true)) && w.fresh(a) && !nearby(a);
+            } catch (err) {
+              failure = err;
+              return false;
+            }
+          });
+          if (w.probeRequest?.id === probe.id) w.probeRequest = undefined;
+        } catch (err) {
+          if (!(err instanceof Error && err.message === "STALE_PLAN"))
+            throw err;
+        } finally {
+          probing = "";
+        }
+        if (!current()) return;
+        if (failure && g.latch === "NONE") throw failure;
+        if (g.latch !== "NONE") continue;
+      }
       for (const def of wh.containers.filter(
         (d) =>
           d.kind === "double_chest" &&

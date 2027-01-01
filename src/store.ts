@@ -1,4 +1,5 @@
 import Database from "better-sqlite3";
+import { consume, reference } from "./live-grant.js";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { sqliteTable, text, integer } from "drizzle-orm/sqlite-core";
 import { mkdirSync, readFileSync, readdirSync, existsSync } from "node:fs";
@@ -13,6 +14,7 @@ export const warehouses = sqliteTable("warehouses", {
   serverKey: text("server_key").notNull(),
 });
 export class Store {
+  resumeIdentity = "";
   db: Database.Database;
   orm: ReturnType<typeof drizzle>;
   run = (sql: string, ...a: unknown[]) => this.db.prepare(sql).run(...a);
@@ -29,6 +31,7 @@ export class Store {
   ) {
     mkdirSync(dirname(path), { recursive: true });
     const old = existsSync(path);
+    const seal = consume(c, path);
     this.db = new Database(path);
     this.orm = drizzle(this.db);
     try {
@@ -67,6 +70,17 @@ export class Store {
         check(this.meta.configVersion === c.version, "CONFIG_CHANGED");
         if (!c.sim) {
           const t = Date.now();
+          if (
+            seal &&
+            this.one(
+              "select 1 from runtime_state where grant_binding=? and latch='NONE' and auth_policy='PERSISTENT'",
+              reference(path, seal),
+            )
+          )
+            this.resumeIdentity = seal.identity;
+          this.run(
+            "update runtime_state set grant_binding=null,granted_ms=null",
+          );
           this.run(
             "update transfers set phase='REVIEW' where phase not in ('COMPLETED','CANCELLED') and exists(select 1 from transfer_steps st where st.task_id=transfers.task_id and st.confirmed_ms is null)",
           );

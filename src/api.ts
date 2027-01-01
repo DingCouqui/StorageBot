@@ -383,7 +383,24 @@ export class App {
                     "select action,count(*) as intents,count(confirmed_ms) as confirmed from transfer_steps where task_id=? group by action order by min(seq)",
                     id,
                   );
-                  return detail({ ...row, transfer, steps });
+                  const resolution = s.one(
+                    "select json_extract(payload_json,'$.resolution.reason') as reason from tasks where id=?",
+                    id,
+                  )?.reason;
+                  const reviewCheck =
+                    row.status === "REVIEW"
+                      ? s.one(
+                          "select json_extract(payload_json,'$.lastReview') as result from tasks where id=?",
+                          id,
+                        )?.result
+                      : undefined;
+                  return detail({
+                    ...row,
+                    transfer,
+                    steps,
+                    resolution,
+                    reviewCheck,
+                  });
                 }
               }
               return id ? detail(rows.find((x) => x.id === id)) : list(rows);
@@ -536,6 +553,7 @@ export class App {
           }
           if (root === "control") {
             if (id === "pause" || id === "stop") {
+              w.manual = undefined;
               if (g.latch !== "REVIEW")
                 g.stop(id === "pause" ? "PAUSE" : "STOP");
 
@@ -556,6 +574,15 @@ export class App {
               );
               if (c.sim) g.arm();
               else w.resident!.arm();
+            } else if (id === "settle" && c.mode === "live") {
+              check(
+                b.confirm === true &&
+                  typeof b.task === "string" &&
+                  typeof b.reason === "string",
+              );
+              w.recheckTransfer({ task: b.task, reason: b.reason });
+              status = 202;
+              return { queued: true, id: b.task };
             } else if (id === "recheck" && c.mode === "live") {
               w.recheckTransfer();
               return enqueue("SCAN");
@@ -695,6 +722,24 @@ export class App {
           }
           if (root === "blockages" && sub === "recheck") {
             const r = g.blocks.find((x) => x.id === id);
+            if (!c.sim) {
+              check(
+                g.connected &&
+                  g.latch === "NONE" &&
+                  r &&
+                  r.epoch === b.expectedEpoch &&
+                  r.scope === "CONTAINER" &&
+                  r.operation === "TRANSFER" &&
+                  r.policy === "AUTO" &&
+                  r.due_ms !== null &&
+                  r.due_ms <= w.now() &&
+                  w.box(r.scope_key).cool <= w.now(),
+                "STALE_PLAN",
+              );
+              w.probeRequest = { id: r.id, epoch: r.epoch };
+              status = 202;
+              return { queued: true, id: r.id };
+            }
             check(
               c.sim &&
                 r &&

@@ -830,6 +830,30 @@ const headers = {
         <aside v-if="selected">
           <button @click="selected = null">{{ u("home") }}</button>
           <pre>{{ selected }}</pre>
+          <section
+            v-if="
+              status.canScan &&
+              status.mode === 'live' &&
+              status.latch === 'REVIEW' &&
+              selected.phase === 'REVIEW' &&
+              selected.transfer
+            "
+          >
+            <p>{{ u("settleHelp") }}</p>
+            <button
+              v-for="reason in ['RESTORED_SOURCE', 'RECONCILED_EXTERNALLY']"
+              :key="reason"
+              @click="
+                action('control/settle', {
+                  task: selected.id,
+                  reason,
+                  confirm: true,
+                })
+              "
+            >
+              {{ u(reason) }}
+            </button>
+          </section>
         </aside>
       </main>
     </div></el-config-provider
