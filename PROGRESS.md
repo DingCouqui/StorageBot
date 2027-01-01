@@ -41,3 +41,9 @@ M6 · README.zh-CN.md、README.en-US.md、.github/workflows/verify.yml、tools/b
 - python tools/check_contract.py 通过。npm ci 安装 316 个依赖包，审计 317 个包，0 项报告。此前 uuid 的间接依赖产生 6 条中等级别报告，使用 overrides 锁定 11.1.1，保留 Mineflayer 4.39.1。已检查两个上游实际使用的 v4 导入和生成，未联机认证。
 - npm run verify 退出 0。TypeScript strict、Biome 指定三条规则、9 单元 + 26 集成 + 5 端到端、前后端构建与五个模拟演示均通过。另跑 npm run demo 退出 0。Vitest 排除 dist 防止重复计数。测试数不等于设计验收编号数。
 - npm run test:browser 最终 Edge 无头回归通过。本机编译入口临时内存库检查 NORMAL，覆盖 10/10，可用铁锭 70。测试服务已停止。只清理本次创建的空演示迁移库和备份恢复测试副本。
+
+## 后续联机基线更新 · Paper 26.4.1
+
+用户指定 D:\Workspace\TEST 供实测，后端固定 Paper 26.4.1 #73，不降级地图。ViaProxy 3.5.1 官方发布包 SHA-256 d2e5a69bea90e3b5d9e1c8be182070f9af22b008d1ba2ddae998bd3961be660c。配置位于 TEST\ViaProxy-StorageBot，仅本机监听。此前关于未连接的描述仅对应初始离线交付。
+
+1.20.4 客户端在 CHANGE_DIFFICULTY 转译失败，1.21.11 在 custom_click_action 解码失败。独立 npm run test:paper 使用 26.1 经代理进入 26.4.1 PLAY，主世界区块连续观测 10043 ms，hp 20、food 20，拦截监测动作数 0，主动退出。未测试真实仓库、开箱、移动、聊天权限、搬运与死亡。未切换默认模式，真实写入仍禁用。

@@ -45,3 +45,13 @@ Linux 上 Python 命令也可用 python3。verify 包含构建与五个演示。
 仅在服规明确允许、账号专用、仓库参数齐全时考虑 observe。分别创建 config/local.yaml、config/orders.local.yaml、config/survival.local.yaml。不要沿用 demo 或 simulation。设置独立数据库、STORAGEBOT_CONFIG、MC_HOST、MC_PORT、MC_USERNAME、MC_VERSION、MC_AUTH 和受限的 MC_PROFILES_DIR。Microsoft 设备授权仅本机交互。未验证的离线身份不接收聊天请求。STORAGEBOT_ALLOW_WRITE 保持 false。
 
 当前仅接受 1.20.4 作为只读候选。先在平地封闭测试区核验移动、空手开箱、出生位置、双箱、区块、玩家与连接事件。开箱也会影响世界。任何风险先停机。真实点击、四入口身份、插件行为、断线对账、补给、重生和落点均待验。固定 /home 默认关闭，须逐服确认服规和安全落点，当前仅模拟。绝不主动制造死亡。后续低价值验证流程见 DESIGN 第 12 节。
+
+## 本机 Paper 26.4.1 测试
+
+后续联机测试统一以 Paper 26.4.1 #73（协议 779）为后端。只在服务尚未运行时按以下顺序启动。
+
+1. 运行 `D:\Workspace\TEST\Paper-26.4.1\start.bat`，等待 Done。后端仅监听 127.0.0.1:25565。
+2. 运行 `D:\Workspace\TEST\ViaProxy-StorageBot\start-proxy.bat`。ViaProxy 3.5.1 使用测试服自带 Java 25，在 127.0.0.1:25568 接收客户端，固定转发至 127.0.0.1:25565，目标版本 26.4.1，认证 NONE。不要开放公网。
+3. 在项目根运行 `npm run test:paper`。使用专用离线身份，通过 Mineflayer 26.1 协议登录代理，验证后端版本、出生、区块和生命饥饿采样，稳定 10 秒后退出。测试服及代理本身会留下正常的连接记录，测试服会保存玩家数据。不要与同名在线会话同时运行。
+
+此命令是独立被动测试，不会进入仓库执行器。npm start 和 verify 保持离线默认值。1.20.4 的通用观察配置不适用于该代理。未配置仓库坐标、允许通道和容器角色，不得以演示世界代替。
