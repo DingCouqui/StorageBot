@@ -1,0 +1,17 @@
+{
+ "config":"config/orders.demo.yaml",
+ "extend":"config/demo.yaml",
+ "extraOutputs":[{"id":"OUT2","at":[5,64,6],"kind":"chest","role":"OUTPUT"},{"id":"OUT3","at":[8,64,6],"kind":"barrel","role":"OUTPUT"}],
+ "simTrustedUuid":"00000000-0000-4000-8000-000000000001",
+ "grant":["WHISPER","PUBLIC","WEB"],
+ "item":"minecraft:iron_ingot",
+ "resetPerCase":true,
+ "cases":[
+  {"id":"private","via":"WHISPER","request":"取出 铁锭 5 fixed OUT","expect":"DELIVERED","target":"OUT","remaining":59},
+  {"id":"public","via":"PUBLIC","request":"!sb get iron_ingot 5 dynamic","occupied":["OUT2"],"expect":"DELIVERED","target":"OUT3","remaining":59},
+  {"id":"batch","via":"WEB","request":{"items":[{"name":"minecraft:iron_ingot","count":5},{"name":"minecraft:oak_log","count":8}],"mode":"DYNAMIC"},"expect":"DELIVERED","target":"OUT2","remaining":59},
+  {"id":"local","via":"CONSOLE","request":"order create iron_ingot 5 fixed OUT","occupied":["OUT"],"expect":"WAITING","remaining":64},
+  {"id":"spoof","via":"PUBLIC","verified":false,"request":"!sb get iron_ingot 5","expect":"REJECTED","remaining":64},
+  {"id":"replay","via":"WHISPER","repeat":2,"request":"get iron_ingot 5","expect":"DELIVERED","target":"OUT2","remaining":59,"orders":1}
+ ]
+}

@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 1,
+  "serverKey": "simulation",
+  "warehouseId": "demo",
+  "hunger": {
+    "target": 20,
+    "criticalAtOrBelow": 6,
+    "autoEat": true,
+    "confirmationMs": 8000
+  },
+  "supply": {
+    "autoResupply": true,
+    "sources": [
+      "FOOD-01"
+    ],
+    "hotbarIndex": 8,
+    "reserveBelow": 8,
+    "targetReserve": 32,
+    "pollMs": 60000,
+    "foods": [
+      "minecraft:cooked_beef",
+      "minecraft:bread",
+      "minecraft:baked_potato"
+    ],
+    "warehouse": {
+      "enabled": false,
+      "allowedFoods": [
+        "minecraft:bread",
+        "minecraft:baked_potato",
+        "minecraft:cooked_beef"
+      ],
+      "minRemainingPerFood": 64
+    }
+  },
+  "health": {
+    "suspendRatio": 0.6,
+    "criticalRatio": 0.3,
+    "resumeRatio": 0.9,
+    "stableMs": 10000
+  },
+  "death": {
+    "autoRespawn": true,
+    "resumeAfterVerifiedDeath": false,
+    "respawnTimeoutMs": 30000,
+    "home": {
+      "enabled": false,
+      "allowedFrom": [
+        "minecraft:overworld"
+      ],
+      "expectedLanding": [
+        2,
+        64,
+        4
+      ],
+      "radius": 1,
+      "timeoutMs": 30000
+    }
+  }
+}

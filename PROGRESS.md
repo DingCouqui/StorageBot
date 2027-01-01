@@ -1,0 +1,43 @@
+# StorageBot
+开发记录 · M0 启动 · Node 24.18 npm 11.16 · python tools/check_contract.py PASS (设计基线)
+M0 · src/config.ts src/store.ts · node --import tsx 临时库完成 001–005，读取 demo revision 0。M1 开始。
+M1 · src/items src/space.ts src/world.ts src/recovery.ts · tsc --noEmit 通过。M2 · npm run demo 5 次，二次 0，OUT 5，inTransit 0。demo:custom 2 次，13 材质样例。
+M2 · src/cases.ts src/foodCases.ts src/requests src/survival · npm run demo:orders 6、demo:recovery 6、demo:survival 13+7 通过。模拟补充 OUT2 OUT3 FOOD-01 tickets，不改基线。
+M3/M4 · src/adapters/mineflayer.ts · tsc --noEmit；npm run test:unit 3 通过（A01/A06/A10/A13/A28 子项，合成窗口）。联机待验，未签发写能力；精确点击仅离线验证。
+M5 · src/api.ts src/main.ts web locales · npm run build 通过，首轮 test:e2e 4 通过，node tools/browser.mjs 本机 Edge 英文首访、中文检索、切换重开、管理员登录、预览交付通过。
+M6 · README.zh-CN.md、README.en-US.md、.github/workflows/verify.yml、tools/browser.mjs。Windows 实测 npm run db:migrate、npm run backup、npm run restore -- data/backup-1798773481053.sqlite data/restore-check.sqlite。新路径 v5 完整性和外键检查通过。集成测试另重开非空备份并核对 56 个铁锭。Linux 与远程 CI 未运行。
+
+## 验收索引与边界
+
+下表按 DESIGN 编号定位相关的可运行断言，列出主要缺口。多条要求共用一个测试，编号范围不表示整组通过。全套 A01–A100 尚未完成。可用 npm run test:unit、npm run test:integration、npm run test:e2e、npm run test:browser 分层复现。
+
+| 范围 | 证据 | 仍需补验或开发 |
+|---|---|---|
+| A01–A04 | tests/unit/model.test.ts、tests/integration/warehouse.test.ts 校验配置、四向配对、卸载保留、代替换、BFS | 自动发现未登记箱及重建、跨区块覆盖、实际碰撞和玩家推离 |
+| A05–A10 | tests/unit/model.test.ts、tests/unit/protocol.test.ts、tests/integration/warehouse.test.ts 变体、容量、玩家竞态、过期、指定槽 64 取 5 | 实服轮询、27 槽全满及装备映射、传送中断 |
+| A11–A16 | tests/integration/warehouse.test.ts、tests/e2e/api.test.ts 源替换、四处断点重开、保留预留、整窗确认、取消盘点、Socket 和鉴权 | 逐点击进程崩溃矩阵、部分存入、磁盘故障、Socket 丢包和重新订阅 |
+| A17–A20 | src/demo.ts、tests/integration/warehouse.test.ts、tests/unit/model.test.ts 逐槽、固定种子 100 组守恒、暂停和巡检、公平队列 | 热变更和所有旧回调组合、实服动作租约续期 |
+| A21–A25 | tools/browser.mjs、tests/unit/model.test.ts、tests/e2e/api.test.ts、npm run check:config -- --lang en-US；213 个键 | 存储禁用、全量游戏词表、部分原始枚举及 JSON 详情、并发语言切换 |
+| A26–A32 | src/demo.ts、tests/unit/model.test.ts、tests/unit/protocol.test.ts 纸张和 13 个跨材质样例、类型保留、保护项 | 插件实际组件基线、全字段隐私验证、IGNORE/压缩全入口组合 |
+| A33–A35 | tests/e2e/api.test.ts、tests/integration/warehouse.test.ts、tools/check_contract.py 过期预览、规则撤权、迁移和重开 | 回滚并发与升级后重判矩阵 |
+| A36–A40 | src/cases.ts、tests/unit/model.test.ts、tests/integration/warehouse.test.ts 作用域、绕行、双证据重排 | 真实障碍拓扑驱动恢复和持久能力表联动 |
+| A41–A45 | tests/integration/warehouse.test.ts、tests/unit/protocol.test.ts 确认异常、三方核对、备用箱、归还、拒绝、GUI | 实服服务器回滚、跨重启自动只存与人工结案流程 |
+| A46–A55 | src/cases.ts、tests/integration/warehouse.test.ts 冷却、组合阻断、往返、旧探测、模拟授权、停止、退避、保留在途 | 进程外授权防回滚、预算压力、磁盘写失败、全范围自动唤醒。恢复演示的 restart 重建安全控制器，独立集成测试负责真正重开文件 |
+| A56–A64 | src/cases.ts、tests/integration/warehouse.test.ts、tests/e2e/api.test.ts 四入口、私密回执、授权吊销、越权、去重、数量 | 实服聊天身份和回执关闭，歧义候选交互、限时预览待完善 |
+| A65–A75 | 同上及 tools/browser.mjs。争抢、占用、交付中变化、部分取消、两次验空、限额 | 精确撤权时机、多趟中途重启、通知重试、身份定期脱敏和合法堆叠最小箱位优化 |
+| A76–A83 | src/foodCases.ts、tests/integration/warehouse.test.ts 逐件进食、阈值、补给、游标、异常确认、低血停工 | 主动避险、实际进食确认和恢复时序 |
+| A84–A95 | src/foodCases.ts、tests/integration/warehouse.test.ts、tests/e2e/api.test.ts 重复死亡事件、逐次货物缺口、模拟落点、撤权、食物限定、面板数据 | 真实重生、全装备及多槽证据、断线重复事件、现场稳定计时、死亡专用许可与订单对账 |
+| A96–A100 | src/foodCases.ts、tests/integration/warehouse.test.ts 独立普通库存、多槽与特殊物品、20 预留后最多 16、专箱优先、点击前变化 | 在真实补给动作期间崩溃及后续核对 |
+
+## 部署判断
+
+- M0–M2 可离线运行，M3/M4 部分实现，M5 本地模拟服务可用，M6 有本机证据。实服联机待验。未提供服务器、版本、账号和允许坐标，未尝试连接。Mineflayer 4.39.1 只启用 1.20.4 观察候选，使用平地四邻接和受限短段控制。未启用自动挖放、真实物品点击、聊天订单、重生或 /home。真实写入版本列表为空。精确窗口接口的测试使用合成回包，不证明任何实服版本可写。
+- 单箱限制下其他可用区域仍可盘点和模拟处理。全局 REVIEW 保留缓存与证据。主场景没有未确认物品。故障演示中被拒收的 8 件保持在途。死亡丢失示例中 5 件或部分 3 件去向未明，分别保留 REVIEW。所有夹具使用独立临时库。
+- 使用原始 001–005，不修改验收期望。Drizzle 仅映射仓库元数据，其他写入由参数化 SQL 完成。网页仅本机，未做远程部署。模拟盘点与规则热更新仍不适用于生产。真实仓库基本配置变更需额外迁移流程。无完整日志滚动和生产指标。
+- npm 11.16 首次 ci 因原生模块误触发 node-gyp 且缺 Visual Studio 失败。已确认 better-sqlite3 包含预编译驱动并声明 gypfile=false，项目 .npmrc 使用 ignore-scripts=true。Node 24.18 本机重装并开库成功。
+
+## 最终本机复验
+
+- python tools/check_contract.py 通过。npm ci 安装 316 个依赖包，审计 317 个包，0 项报告。此前 uuid 的间接依赖产生 6 条中等级别报告，使用 overrides 锁定 11.1.1，保留 Mineflayer 4.39.1。已检查两个上游实际使用的 v4 导入和生成，未联机认证。
+- npm run verify 退出 0。TypeScript strict、Biome 指定三条规则、9 单元 + 26 集成 + 5 端到端、前后端构建与五个模拟演示均通过。另跑 npm run demo 退出 0。Vitest 排除 dist 防止重复计数。测试数不等于设计验收编号数。
+- npm run test:browser 最终 Edge 无头回归通过。本机编译入口临时内存库检查 NORMAL，覆盖 10/10，可用铁锭 70。测试服务已停止。只清理本次创建的空演示迁移库和备份恢复测试副本。

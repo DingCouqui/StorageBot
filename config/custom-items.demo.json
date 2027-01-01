@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "warehouseId": "demo",
+  "items": [
+    {
+      "id": "custom:advanced_ticket",
+      "baseId": "minecraft:paper",
+      "names": {"zh-CN": "高级抽奖券", "en-US": "Advanced Ticket"},
+      "category": "tickets",
+      "policy": "MOVE_WHOLE_STACK",
+      "rules": [{"id":"ticket-v1","enabled":true,"priority":100,
+        "match":{"customData":{"demo:item_id":"advanced_ticket"},"customModelData":20002}}]
+    },
+    {
+      "id": "custom:banknote",
+      "baseId": "minecraft:paper",
+      "names": {"zh-CN":"支票","en-US":"Banknote"},
+      "category": null,
+      "policy":"READ_ONLY",
+      "rules":[{"id":"bank-v1","enabled":true,"priority":90,"match":{"customData":{"demo:item_id":"banknote"}}}]
+    }
+  ]
+}

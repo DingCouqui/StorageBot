@@ -1,0 +1,230 @@
+{
+  "schemaVersion": 1,
+  "mode": "sim",
+  "moveSpecialItems": true,
+  "trustedKey": "demo:item_id",
+  "addCategories": [
+    {
+      "id": "special",
+      "zone": "minerals",
+      "priority": 10
+    }
+  ],
+  "items": [
+    {
+      "id": "custom:alloy",
+      "baseId": "minecraft:iron_ingot",
+      "names": {
+        "zh-CN": "合金",
+        "en-US": "Alloy"
+      },
+      "category": "special",
+      "policy": "NO_MERGE",
+      "rules": [
+        {
+          "id": "alloy",
+          "priority": 100,
+          "enabled": true,
+          "match": {
+            "customData": {
+              "demo:item_id": "alloy"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "custom:blade",
+      "baseId": "minecraft:diamond_sword",
+      "names": {
+        "zh-CN": "特殊剑",
+        "en-US": "Blade"
+      },
+      "category": "special",
+      "policy": "NORMAL",
+      "rules": [
+        {
+          "id": "blade",
+          "priority": 100,
+          "enabled": true,
+          "match": {
+            "customData": {
+              "demo:item_id": "blade"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "custom:kit",
+      "baseId": "minecraft:shulker_box",
+      "names": {
+        "zh-CN": "礼包",
+        "en-US": "Kit"
+      },
+      "category": "special",
+      "policy": "NORMAL",
+      "rules": [
+        {
+          "id": "kit",
+          "priority": 100,
+          "enabled": true,
+          "match": {
+            "customData": {
+              "demo:item_id": "kit"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "custom:gem",
+      "baseId": "minecraft:diamond",
+      "names": {
+        "zh-CN": "宝石",
+        "en-US": "Gem"
+      },
+      "category": "special",
+      "policy": "NORMAL",
+      "rules": [
+        {
+          "id": "gem",
+          "priority": 100,
+          "enabled": true,
+          "match": {
+            "customData": {
+              "demo:item_id": "gem"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "baseId": "minecraft:iron_ingot",
+      "fields": {},
+      "recognition": "VANILLA",
+      "effectivePolicy": "NORMAL"
+    },
+    {
+      "baseId": "minecraft:iron_ingot",
+      "fields": {
+        "customData": {
+          "demo:item_id": "alloy"
+        }
+      },
+      "recognition": "MATCHED",
+      "effectivePolicy": "NO_MERGE"
+    },
+    {
+      "baseId": "minecraft:diamond_sword",
+      "fields": {
+        "customData": {
+          "demo:item_id": "blade"
+        },
+        "damage": 8
+      },
+      "recognition": "MATCHED",
+      "effectivePolicy": "MOVE_WHOLE_STACK"
+    },
+    {
+      "baseId": "minecraft:diamond_sword",
+      "fields": {
+        "customData": {
+          "demo:item_id": "blade",
+          "serial": "S1"
+        }
+      },
+      "recognition": "MATCHED",
+      "effectivePolicy": "READ_ONLY"
+    },
+    {
+      "baseId": "minecraft:diamond_sword",
+      "fields": {
+        "enchantments": [
+          "sharpness"
+        ]
+      },
+      "recognition": "UNKNOWN",
+      "effectivePolicy": "READ_ONLY"
+    },
+    {
+      "baseId": "minecraft:potion",
+      "fields": {
+        "potion": "healing"
+      },
+      "recognition": "UNKNOWN",
+      "effectivePolicy": "READ_ONLY"
+    },
+    {
+      "baseId": "minecraft:apple",
+      "fields": {
+        "customData": {
+          "demo:item_id": "alloy"
+        }
+      },
+      "recognition": "UNKNOWN",
+      "effectivePolicy": "READ_ONLY"
+    },
+    {
+      "baseId": "minecraft:shulker_box",
+      "fields": {
+        "customData": {
+          "demo:item_id": "kit"
+        },
+        "contents": [
+          1
+        ]
+      },
+      "recognition": "MATCHED",
+      "effectivePolicy": "READ_ONLY"
+    },
+    {
+      "baseId": "minecraft:written_book",
+      "fields": {
+        "containsPrivateText": true
+      },
+      "recognition": "UNKNOWN",
+      "effectivePolicy": "READ_ONLY"
+    },
+    {
+      "baseId": "minecraft:stone",
+      "fields": {
+        "customModelData": {
+          "floats": [
+            1.5
+          ]
+        }
+      },
+      "recognition": "UNKNOWN",
+      "effectivePolicy": "READ_ONLY"
+    },
+    {
+      "baseId": "minecraft:filled_map",
+      "fields": {
+        "mapId": 123
+      },
+      "recognition": "UNKNOWN",
+      "effectivePolicy": "READ_ONLY"
+    },
+    {
+      "baseId": "minecraft:nether_star",
+      "fields": {
+        "decodeError": true
+      },
+      "recognition": "UNPARSEABLE",
+      "effectivePolicy": "READ_ONLY"
+    },
+    {
+      "baseId": "minecraft:diamond",
+      "fields": {
+        "customData": {
+          "demo:item_id": "gem"
+        }
+      },
+      "recognition": "MATCHED",
+      "effectivePolicy": "NORMAL"
+    }
+  ]
+}

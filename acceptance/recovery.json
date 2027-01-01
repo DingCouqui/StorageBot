@@ -1,0 +1,163 @@
+{
+  "seed": 42,
+  "clock": "virtual",
+  "jitter": 0,
+  "resetBetweenCases": true,
+  "cases": [
+    {
+      "id": "route",
+      "initial": "M1 唯一路径被阻断，W1 可达",
+      "events": [
+        [
+          0,
+          "routeFailure"
+        ],
+        [
+          100,
+          "finishOtherZoneWork"
+        ],
+        [
+          500,
+          "blockRemoved"
+        ],
+        [
+          600,
+          "confirmAccessPoint"
+        ]
+      ],
+      "expected": {
+        "health": [
+          "DEGRADED",
+          "NORMAL"
+        ],
+        "otherZoneCompleted": true,
+        "manualActions": 0
+      }
+    },
+    {
+      "id": "replan",
+      "initial": "普通铁锭需求64，唯一来源64，两个阻断均有效",
+      "events": [
+        [
+          0,
+          "blockPathAndCapacity"
+        ],
+        [
+          100,
+          "playerTakes32"
+        ],
+        [
+          200,
+          "verifyPathTwice"
+        ],
+        [
+          300,
+          "verifyCapacityTwice"
+        ]
+      ],
+      "expected": {
+        "movesBefore300": 0,
+        "replannedQuantity": 32,
+        "manualActions": 0
+      }
+    },
+    {
+      "id": "denied",
+      "initial": "M1 禁止取出，W1 正常",
+      "events": [
+        [
+          0,
+          "withdrawDenied"
+        ],
+        [
+          3600000,
+          "tick"
+        ],
+        [
+          7200000,
+          "tick"
+        ]
+      ],
+      "expected": {
+        "newWithdrawAttempts": 0,
+        "health": "DEGRADED",
+        "policy": "ON_CHANGE"
+      }
+    },
+    {
+      "id": "transit",
+      "initial": "来源已减8，机器人持有8，目标拒绝，无备用或归还位置",
+      "events": [
+        [
+          0,
+          "depositDenied"
+        ],
+        [
+          100,
+          "restart"
+        ]
+      ],
+      "expected": {
+        "held": 8,
+        "repeatedTakes": 0,
+        "drops": 0,
+        "latch": "REVIEW"
+      }
+    },
+    {
+      "id": "auth",
+      "initial": "模拟 SESSION_RECOVERY，已显式授权",
+      "events": [
+        [
+          0,
+          "disconnect"
+        ],
+        [
+          1000,
+          "reconnect"
+        ],
+        [
+          2000,
+          "verifySameBindingAndInventory"
+        ],
+        [
+          3000,
+          "restart"
+        ]
+      ],
+      "expected": {
+        "armedAfterEach": [
+          false,
+          false,
+          true,
+          false
+        ]
+      }
+    },
+    {
+      "id": "backoff",
+      "initial": "OPEN_TIMEOUT 连续失败，虚拟随机偏差为零",
+      "events": [
+        [
+          0,
+          "fail"
+        ],
+        [
+          30000,
+          "fail"
+        ],
+        [
+          90000,
+          "fail"
+        ]
+      ],
+      "expected": {
+        "nextDueMs": [
+          30000,
+          90000,
+          210000
+        ]
+      }
+    }
+  ]
+}

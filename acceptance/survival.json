@@ -1,0 +1,20 @@
+{
+ "extends":"config/demo.yaml","profile":"config/survival.demo.yaml",
+ "addContainer":{"id":"FOOD-01","kind":"barrel","at":[12,64,6],"role":"READ_ONLY"},
+ "resetPerCase":true,
+ "cases":[
+ {"id":"full","food":20,"reserve":8,"eat":0,"restock":0},
+ {"id":"one-point","food":19,"reserve":10,"eat":1,"afterFood":20,"afterReserve":9},
+ {"id":"repeat","food":9,"reserve":12,"observations":[14,19,20],"eat":3,"afterReserve":9},
+ {"id":"refill","food":20,"reserve":7,"supply":50,"restock":25,"afterReserve":32},
+ {"id":"special-only","food":18,"reserve":0,"customBread":32,"eat":0,"restock":0,"block":"FOOD_UNAVAILABLE"},
+ {"id":"late-refill","food":15,"reserve":0,"supply":0,"laterSupply":40,"restock":32,"eat":1,"afterReserve":31},
+ {"id":"inside","beforeCargo":0,"afterCargo":0,"inside":true,"homeCalls":0,"phase":"VERIFIED","armed":false},
+ {"id":"retained","beforeCargo":5,"afterCargo":5,"inside":true,"autoResume":true,"phase":"VERIFIED","remainingAction":"PUT_ONLY"},
+ {"id":"lost","beforeCargo":5,"afterCargo":0,"inside":true,"autoResume":true,"phase":"REVIEW","takeAgain":false},
+ {"id":"partial","beforeCargo":5,"afterCargo":2,"inside":true,"phase":"REVIEW","unaccounted":3},
+ {"id":"outside","inside":false,"enableHome":false,"homeCalls":0,"phase":"REVIEW"},
+ {"id":"home-ok","inside":false,"enableHome":true,"landing":[2,64,4],"homeCalls":1,"phase":"VERIFIED","armed":false},
+ {"id":"timeout","inside":false,"enableHome":true,"timeout":true,"homeCalls":1,"phase":"REVIEW"}
+ ]
+}

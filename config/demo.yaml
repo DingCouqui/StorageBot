@@ -1,0 +1,53 @@
+schemaVersion: 1
+warehouse:
+  id: demo
+  name: StorageBot 演示仓
+  serverKey: simulation
+  dimension: minecraft:overworld
+  bounds: {min: [0, 64, 0], max: [14, 68, 8]}
+  home: [2, 64, 4]
+  walkAreas:
+    - {min: [1, 64, 3], max: [13, 64, 5]}
+  denyAreas: []
+  discover: [chest, barrel]
+  unassigned: READ_ONLY
+  zones:
+    - {id: minerals, min: [4, 64, 2], max: [7, 66, 2]}
+    - {id: building, min: [9, 64, 2], max: [12, 66, 2]}
+  containers:
+    - {id: IN, kind: chest, at: [2, 64, 2], role: INPUT}
+    - {id: M1, kind: chest, at: [4, 64, 2], role: STORAGE, zone: minerals, category: iron}
+    - {id: M2, kind: barrel, at: [7, 64, 2], role: STORAGE, zone: minerals}
+    - {id: W1, kind: chest, at: [9, 64, 2], role: STORAGE, zone: building, category: wood}
+    - {id: O1, kind: chest, at: [11, 64, 6], role: OVERFLOW}
+    - {id: E1, kind: barrel, at: [13, 64, 6], role: EXCEPTION}
+    - {id: OUT, kind: chest, at: [2, 64, 6], role: OUTPUT}
+  rules:
+    - id: iron
+      priority: 100
+      zone: minerals
+      names: [minecraft:iron_ingot, minecraft:iron_block, minecraft:raw_iron]
+    - id: wood
+      priority: 80
+      zone: building
+      patterns: ["minecraft:*_log", "minecraft:*_planks"]
+  fallback: EXCEPTION
+timing:
+  lidDebounceMs: 4000
+  playerCooldownMs: 30000
+  interactionTimeoutMs: 8000
+  movementTimeoutMs: 20000
+  inputPollMs: 15000
+  hotPollMs: 180000
+  normalPollMs: 1200000
+  fullScanMs: 14400000
+  reservationMs: 60000
+  maxReadRetries: 3
+policy:
+  nearPlayerRadius: 3
+  useOverflow: true
+  autoCompact: false
+  allowReassignEmpty: false
+  moveSpecialItems: false
+  transportSlots: 27
+  maxStackMovesPerTask: 1

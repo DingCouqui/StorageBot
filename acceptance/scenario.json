@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "seed": 42,
+  "capacity": 27,
+  "slotBase": 0,
+  "maxStack": 64,
+  "initial": {
+    "IN": [[0,"minecraft:iron_ingot",30],[1,"minecraft:oak_log",8],[2,"minecraft:flint",3]],
+    "M1": [[0,"minecraft:iron_ingot",50],[1,"minecraft:oak_log",4]],
+    "M2": [],
+    "W1": [[0,"minecraft:oak_log",60]],
+    "O1": [],
+    "E1": [],
+    "OUT": [[0,"minecraft:iron_ingot",5]]
+  },
+  "events": [
+    {"atMs": 1000, "type": "open", "container": "M1"},
+    {"atMs": 2000, "type": "replace", "container": "M1", "slot": 0, "item": "minecraft:iron_ingot", "count": 40},
+    {"atMs": 3000, "type": "close", "container": "M1"}
+  ],
+  "startPlanningAtMs": 34000,
+  "expected": {
+    "IN": [],
+    "M1": [[0,"minecraft:iron_ingot",64],[1,"minecraft:iron_ingot",6]],
+    "M2": [],
+    "W1": [[0,"minecraft:oak_log",64],[1,"minecraft:oak_log",8]],
+    "O1": [],
+    "E1": [[0,"minecraft:flint",3]],
+    "OUT": [[0,"minecraft:iron_ingot",5]]
+  },
+  "expectedTotals": {"minecraft:iron_ingot":75,"minecraft:oak_log":72,"minecraft:flint":3},
+  "expectedAvailable": {"minecraft:iron_ingot":70,"minecraft:oak_log":72},
+  "expectedInTransit": 0,
+  "expectedRemainingMoves": 0
+}

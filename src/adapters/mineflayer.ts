@@ -1,0 +1,664 @@
+import mineflayer, { type Bot } from "mineflayer";
+import { Vec3 } from "vec3";
+import data from "minecraft-data";
+import { setTimeout as delay } from "node:timers/promises";
+import { check, walk, type Pos } from "../config.js";
+import { halves, path } from "../space.js";
+import { World, type Box, type Slots } from "../world.js";
+import { type Stack, capacity } from "../items/index.js";
+import type { Survival } from "../survival/index.js";
+export const readVersions = ["1.20.4"];
+export const writeVersions: readonly string[] = [];
+export function fields(item: any) {
+  const f: Record<string, any> = {};
+  try {
+    if (item.metadata !== 0) f.metadata = item.metadata;
+    if (item.nbt) {
+      f.nbt = item.nbt;
+      const tags = item.nbt.value;
+      check(tags && item.nbt.type === "compound");
+      if (tags.CustomModelData) f.customModelData = tags.CustomModelData.value;
+      if (tags.PublicBukkitValues)
+        f.customData = Object.fromEntries(
+          Object.entries(tags.PublicBukkitValues.value).map(([k, v]: any) => [
+            k,
+            v.value,
+          ]),
+        );
+      if (tags.display?.value?.Name)
+        f.displayName = tags.display.value.Name.value;
+    }
+    if (item.components?.length) {
+      f.rawComponents = item.components;
+      f.components = {};
+      for (const c of item.components) {
+        const key = String(c.type).replace(/^minecraft:/, "");
+        f.components["minecraft:" + key] = c.data;
+        if (key === "custom_model_data") f.customModelData = c.data;
+        else if (key === "custom_data") f.customData = c.data;
+        else if (key === "custom_name") f.displayName = c.data;
+        else if (key === "lore") f.lore = c.data;
+        else f.unknownComponent = true;
+      }
+    }
+    if (item.removedComponents?.length) f.removed = item.removedComponents;
+  } catch {
+    f.decodeError = true;
+  }
+  return f;
+}
+export function mapped(cap: number, slot: number, hotbar = false) {
+  check(
+    [27, 54].includes(cap) &&
+      Number.isInteger(slot) &&
+      slot >= 0 &&
+      slot < (hotbar ? 9 : 27),
+    "WINDOW_MISMATCH",
+  );
+  return cap + (hotbar ? 27 : 0) + slot;
+}
+export interface ClickPort {
+  current(): { id: number; slots: Slots; cursor: Stack | null };
+  valid(): boolean;
+  intent(
+    i: number,
+    button: number,
+    expected: Slots,
+    cursor: Stack | null,
+  ): void;
+  clickWindow(i: number, button: 0 | 1, mode: 0): Promise<void>;
+  serverObservation(
+    signal: AbortSignal,
+  ): Promise<ReturnType<ClickPort["current"]>>;
+  confirm(): void;
+}
+export async function exact(
+  port: ClickPort,
+  cap: number,
+  containerSlot: number,
+  transport: number,
+  n: number,
+  take: boolean,
+  signal: AbortSignal,
+) {
+  const bag = mapped(cap, transport),
+    src = take ? containerSlot : bag,
+    dst = take ? bag : containerSlot;
+  check(
+    Number.isInteger(containerSlot) &&
+      containerSlot >= 0 &&
+      containerSlot < cap,
+  );
+  const initial = structuredClone(port.current()),
+    x = initial.slots[src],
+    y = initial.slots[dst];
+  check(
+    initial.slots.length === cap + 36 &&
+      initial.id > 0 &&
+      !initial.cursor &&
+      x?.movable &&
+      (!take || !y) &&
+      Number.isSafeInteger(n) &&
+      n > 0 &&
+      n <= x.count &&
+      capacity(x, y) >= n &&
+      (x.effectivePolicy === "NORMAL" || (!y && n === x.count)),
+  );
+  const expected = structuredClone(initial);
+  const equal = (a: typeof initial) =>
+    JSON.stringify(a) === JSON.stringify(expected);
+  async function click(
+    i: number,
+    button: 0 | 1,
+    slot: Stack | null,
+    cursor: Stack | null,
+  ) {
+    signal.throwIfAborted();
+    check(port.valid() && equal(port.current()), "STALE_PLAN");
+    const prior = structuredClone(expected);
+    expected.slots[i] = slot;
+    expected.cursor = cursor;
+    port.intent(i, button, structuredClone(expected.slots), cursor);
+    signal.throwIfAborted();
+    check(
+      port.valid() && JSON.stringify(prior) === JSON.stringify(port.current()),
+    );
+    const observation = port.serverObservation(signal);
+    await Promise.all([
+      port.clickWindow(i, button, 0),
+      observation.then((a) => check(equal(a), "ACK_UNKNOWN")),
+    ]);
+    signal.throwIfAborted();
+    check(port.valid() && equal(port.current()), "ACK_UNKNOWN");
+    port.confirm();
+  }
+  await click(src, 0, null, x);
+  if (n === x.count)
+    await click(dst, 0, { ...x, count: n + (y?.count ?? 0) }, null);
+  else {
+    for (let j = 1; j <= n; j++)
+      await click(
+        dst,
+        1,
+        { ...x, count: (y?.count ?? 0) + j },
+        { ...x, count: x.count - j },
+      );
+    await click(src, 0, { ...x, count: x.count - n }, null);
+  }
+}
+// Require a full server window packet. Local prediction and click resolution are insufficient.
+export class WindowSession implements ClickPort {
+  constructor(
+    private bot: Bot,
+    private w: World,
+    private box: Box,
+    private epoch: number,
+    private windowId: number,
+    private task: string,
+    private seq = 0,
+  ) {}
+  valid() {
+    const g = this.w.safety,
+      b = this.bot,
+      win = b.currentWindow;
+    return (
+      this.w.c.mode === "live" &&
+      process.env.STORAGEBOT_ALLOW_WRITE === "true" &&
+      writeVersions.includes(b.version) &&
+      g.connected &&
+      g.armed &&
+      g.epoch === this.epoch &&
+      g.latch === "NONE" &&
+      this.w.busy &&
+      this.w.fresh(this.box) &&
+      !!win &&
+      win.id === this.windowId &&
+      win.inventoryStart === this.box.slots.length &&
+      !!this.w.db.one(
+        "select 1 from reservations where container_id=? and task_id=? and expires_ms>?",
+        this.box.uid,
+        this.task,
+        this.w.now(),
+      )
+    );
+  }
+  convert(x: any, i: number) {
+    return x
+      ? this.w.stack(
+          "minecraft:" + x.name,
+          x.count,
+          fields(x),
+          x.stackSize,
+          this.box.uid + ":" + i,
+          this.bot.version,
+        )
+      : null;
+  }
+  current() {
+    const win = this.bot.currentWindow;
+    check(win);
+    return {
+      id: win.id,
+      slots: win.slots.map((x, i) => this.convert(x, i)),
+      cursor: this.convert(win.selectedItem, -1),
+    };
+  }
+  intent(i: number, button: number, expected: Slots, cursor: Stack | null) {
+    check(this.valid());
+    this.w.db.run(
+      "insert into transfer_steps values(?,?,?,?,null,?,null)",
+      this.task,
+      ++this.seq,
+      "CLICK",
+      this.w.now(),
+      JSON.stringify({ i, button, before: this.current(), expected, cursor }),
+    );
+  }
+  async clickWindow(i: number, button: 0 | 1, mode: 0) {
+    check(this.valid() && i >= 0 && i < this.current().slots.length);
+    await this.bot.clickWindow(i, button, mode);
+  }
+  serverObservation(signal: AbortSignal) {
+    return new Promise<ReturnType<ClickPort["current"]>>((resolve, reject) => {
+      const client = this.bot._client;
+      const cleanup = () => {
+        clearTimeout(timer);
+        client.off("window_items", observe);
+        signal.removeEventListener("abort", abort);
+      };
+      const abort = () => {
+        cleanup();
+        reject(Error("ACK_UNKNOWN"));
+      };
+      const observe = (p: any) => {
+        if (p.windowId !== this.windowId) return;
+        cleanup();
+        try {
+          check(
+            this.valid() &&
+              p.carriedItem !== undefined &&
+              p.items.length === this.box.slots.length + 36,
+          );
+          resolve(structuredClone(this.current()));
+        } catch {
+          reject(Error("ACK_UNKNOWN"));
+        }
+      };
+      const timer = setTimeout(abort, this.w.c.timing.interactionTimeoutMs);
+      signal.addEventListener("abort", abort, { once: true });
+      client.on("window_items", observe);
+    });
+  }
+  confirm() {
+    check(this.valid());
+    this.w.db.run(
+      "update transfer_steps set confirmed_ms=?,after_json=? where task_id=? and seq=?",
+      this.w.now(),
+      JSON.stringify(this.current()),
+      this.task,
+      this.seq,
+    );
+  }
+}
+export const coords = (v: { x: number; y: number; z: number }): Pos => [
+  Math.floor(v.x),
+  Math.floor(v.y),
+  Math.floor(v.z),
+];
+export class Observer {
+  self = new Set<string>();
+  bot?: Bot;
+  stopped = false;
+  attempt = 0;
+  generation = 0;
+  position?: Pos;
+  vitalsAt = 0;
+  constructor(
+    public w: World,
+    public life: Survival,
+    public env: NodeJS.ProcessEnv,
+  ) {}
+  start() {
+    const e = this.env,
+      version = e.MC_VERSION!,
+      w = this.w,
+      g = w.safety;
+    check(
+      !w.c.sim &&
+        readVersions.includes(version) &&
+        data(version).version.minecraftVersion === version,
+      "MC_VERSION",
+    );
+    if (this.stopped || g.latch !== "NONE") return;
+    const gen = ++this.generation;
+    const bot = (this.bot = mineflayer.createBot({
+      host: e.MC_HOST!,
+      port: Number(e.MC_PORT),
+      auth: e.MC_AUTH as "offline" | "microsoft",
+      username: e.MC_USERNAME!,
+      version,
+      profilesFolder: e.MC_PROFILES_DIR ?? "data/profiles",
+      respawn: false,
+      hideErrors: true,
+      logErrors: false,
+      onMsaCode(code) {
+        if (process.stdout.isTTY) process.stdout.write(code.message + "\n");
+      },
+    }));
+    let fatal = false,
+      spawned = false;
+    const current = () => !this.stopped && gen === this.generation;
+    const stop = () => {
+      bot.clearControlStates();
+      if (current()) {
+        g.stop("REVIEW");
+        bot.end();
+      }
+    };
+    bot.on("kicked", () => {
+      fatal = true;
+    });
+    bot.on("error", () => {
+      if (!spawned) fatal = true;
+    });
+    bot.on("end", () => {
+      if (!current()) return;
+      this.generation++;
+      g.disconnect();
+      for (const a of w.boxes) a.ok = false;
+      w.db.run(
+        "update containers set sync_state='STALE',availability='UNLOADED'",
+      );
+      if (!fatal && this.attempt < 6 && g.latch === "NONE")
+        setTimeout(
+          () => this.start(),
+          [2, 4, 8, 16, 32, 60][this.attempt++] *
+            1000 *
+            (0.8 + 0.4 * Math.random()),
+        ).unref();
+      else if (g.latch === "NONE") g.stop("PAUSE");
+    });
+    bot.on("death", stop);
+    bot.on("health", () => {
+      if (current()) {
+        if (bot.health < this.life.hp) this.life.hurt = w.now();
+        this.life.hp = bot.health;
+        this.life.food = bot.food;
+        this.life.sampledAt = this.vitalsAt = w.now();
+      }
+    });
+    bot.on("physicsTick", () => {
+      if (current() && spawned) {
+        this.life.position = this.position = coords(bot.entity.position);
+        this.life.oxygen = bot.oxygenLevel;
+        this.life.danger = bot.oxygenLevel < 20 || bot.health <= 12;
+        if (!this.safe(bot)) stop();
+      }
+    });
+    bot.on("chestLidMove", (b, n) => {
+      if (current())
+        for (const a of w.boxes)
+          if (
+            String(a.at) === String(coords(b.position)) &&
+            !this.self.has(a.uid)
+          )
+            w.event(a, n > 0);
+    });
+    bot.on("blockUpdate", (old, b) => {
+      if (current() && b && old?.stateId !== b.stateId)
+        for (const a of w.boxes)
+          if (String(a.at) === String(coords(b.position))) w.event(a, false);
+    });
+    bot.on("chunkColumnUnload", (p) => {
+      if (current())
+        for (const a of w.boxes)
+          if (a.at[0] >> 4 === p.x >> 4 && a.at[2] >> 4 === p.z >> 4)
+            a.ok = false;
+    });
+    bot.on("spawn", () => {
+      if (!current()) return;
+      if (spawned) {
+        stop();
+        return;
+      }
+      spawned = true;
+      g.connected = true;
+      this.loop(bot, current).catch(() => {
+        if (current()) stop();
+      });
+    });
+  }
+  safe(b: Bot) {
+    const w = this.w.c.warehouse,
+      p = b.entity.position;
+    return (
+      b.version === this.env.MC_VERSION &&
+      "minecraft:" + String(b.game.dimension).replace(/^minecraft:/, "") ===
+        w.dimension &&
+      [-0.3, 0.3].every((x) =>
+        [-0.3, 0.3].every((z) => walk(w, coords(p.offset(x, 0, z)))),
+      )
+    );
+  }
+  async loop(bot: Bot, current: () => boolean) {
+    const w = this.w,
+      g = w.safety,
+      wh = w.c.warehouse;
+    const guard = () =>
+      check(
+        current() &&
+          this.safe(bot) &&
+          g.latch === "NONE" &&
+          bot.health > 12 &&
+          !this.life.danger &&
+          bot.food > 6 &&
+          w.now() - this.life.hurt >= 10000,
+        "OUT_OF_BOUNDS",
+      );
+    const nearby = (a: Box) =>
+      Object.values(bot.entities).some(
+        (e) =>
+          e.type === "player" &&
+          e !== bot.entity &&
+          e.position.distanceTo(new Vec3(...a.at).offset(0.5, 0.5, 0.5)) <=
+            w.c.policy.nearPlayerRadius + 1,
+      );
+    const half = (p: Pos) => {
+      const b = bot.blockAt(new Vec3(...p));
+      if (!b) return;
+      const props = b.getProperties();
+      return {
+        at: p,
+        kind: b.name,
+        type: String(props.type),
+        facing: String(props.facing),
+      };
+    };
+    const floor = (p: Pos) => {
+      const v = new Vec3(...p),
+        under = bot.blockAt(v.offset(0, -1, 0));
+      return (
+        under?.boundingBox === "block" &&
+        under.shapes.some((s) => s.join() === "0,0,0,1,1,1") &&
+        !/magma|cactus|ice|slime|honey|campfire|sand|gravel/.test(under.name) &&
+        [0, 1].every((y) => bot.blockAt(v.offset(0, y, 0))?.name === "air")
+      );
+    };
+    await delay(1500);
+    while (current()) {
+      if (g.latch !== "NONE") {
+        await delay(500);
+        continue;
+      }
+      guard();
+      for (const def of wh.containers.filter(
+        (d) =>
+          d.kind === "double_chest" &&
+          d.role !== "IGNORED" &&
+          !w.boxes.some((b) => b.id === d.id),
+      )) {
+        const h = half(def.at);
+        if (!h) continue;
+        const pair = halves(wh, h, half);
+        if (pair.length === 2) w.registerDouble(def.id, pair[0], pair[1]);
+      }
+      for (const a of w.boxes) {
+        guard();
+        const h = half(a.at);
+        const double = a.kind === "double_chest",
+          pair = h ? halves(wh, h, half) : [];
+        if (
+          !h ||
+          h.kind !== (double ? "chest" : a.kind) ||
+          pair.length !== (double ? 2 : 1) ||
+          !wh.discover.some((k) => k === h.kind) ||
+          (double &&
+            JSON.stringify(pair[1]) !==
+              w.db.one(
+                "select other_half_json from containers where id=?",
+                a.uid,
+              ).other_half_json)
+        ) {
+          a.ok = false;
+          continue;
+        }
+        if (nearby(a)) {
+          if (!a.active) w.event(a, true);
+          continue;
+        }
+        if (a.active) {
+          w.event(a, false);
+          continue;
+        }
+        if (
+          w.now() < a.due ||
+          (w.fresh(a) && w.now() - a.last < w.c.timing.hotPollMs) ||
+          !g.allows([a.uid, a.id], "OPEN")
+        )
+          continue;
+        const v = new Vec3(...a.at),
+          target = v.offset(0.5, 0.5, 0.5);
+        const route = path(
+          wh,
+          coords(bot.entity.position),
+          (p) => new Vec3(...p).offset(0.5, 1.62, 0.5).distanceTo(target) < 3.6,
+          floor,
+        );
+        if (!route.length) {
+          a.ok = false;
+          continue;
+        }
+        const until = w.now() + w.c.timing.movementTimeoutMs;
+        for (const step of route.slice(1)) {
+          const at = new Vec3(...step).offset(0.5, 0, 0.5);
+          try {
+            while (bot.entity.position.distanceTo(at) > 0.25) {
+              guard();
+              check(
+                floor(step) &&
+                  !nearby(a) &&
+                  w.now() < until &&
+                  bot.entity.position.distanceTo(at) < 1.35,
+              );
+              await bot.lookAt(at.offset(0, 1.62, 0), true);
+              guard();
+              bot.setControlState("forward", true);
+              await delay(45);
+            }
+          } finally {
+            bot.clearControlStates();
+          }
+        }
+        await delay(300);
+        guard();
+        if (
+          nearby(a) ||
+          bot.currentWindow ||
+          bot.heldItem ||
+          bot.inventory.slots[45] ||
+          bot.inventory.selectedItem
+        )
+          continue;
+        const block = bot.blockAt(v);
+        if (!block || block.name !== h.kind) continue;
+        await bot.lookAt(target, true);
+        guard();
+        if (!bot.blockAtCursor(4)?.position.equals(v) || nearby(a)) continue;
+        const seq = a.dirty;
+        this.self.add(a.uid);
+        const win = await Promise.race([
+          bot.openContainer(block),
+          delay(w.c.timing.interactionTimeoutMs).then(() => {
+            throw Error("OPEN_TIMEOUT");
+          }),
+        ]);
+        guard();
+        check(
+          Object.is(bot.currentWindow, win) &&
+            win.inventoryStart === a.slots.length &&
+            win.type ===
+              (double ? "minecraft:generic_9x6" : "minecraft:generic_9x3") &&
+            !win.selectedItem,
+          "WINDOW_MISMATCH",
+        );
+        a.physical = win.slots
+          .slice(0, win.inventoryStart)
+          .map((x, i) =>
+            x
+              ? w.stack(
+                  "minecraft:" + x.name,
+                  x.count,
+                  fields(x),
+                  x.stackSize,
+                  a.uid + ":" + i,
+                  bot.version,
+                )
+              : null,
+          );
+        if (!nearby(a)) w.scan(a, seq);
+        win.close();
+        await delay(500);
+        this.self.delete(a.uid);
+      }
+      await delay(1500);
+    }
+  }
+  async consumeOne(signal: AbortSignal) {
+    const b = this.bot,
+      w = this.w,
+      g = w.safety,
+      epoch = g.epoch;
+    const valid = () =>
+      !!b &&
+      this.safe(b) &&
+      w.c.mode === "live" &&
+      this.env.STORAGEBOT_ALLOW_WRITE === "true" &&
+      writeVersions.includes(b.version) &&
+      g.armed &&
+      epoch === g.epoch &&
+      g.latch === "NONE" &&
+      w.busy &&
+      !signal.aborted &&
+      !b.currentWindow &&
+      !b.inventory.selectedItem &&
+      !b.blockAtCursor(5) &&
+      !this.life.danger;
+    check(
+      b &&
+        valid() &&
+        b.food < 20 &&
+        this.life.valid(this.life.reserve, this.life.origin),
+    );
+    const before = b.food,
+      slot = b.quickBarSlot,
+      count = this.life.reserve.count;
+    check(
+      w.db.one(
+        "select id from survival_actions where state='INTENT' and kind='EAT' and variant_id=?",
+        this.life.reserve.variantId,
+      ),
+    );
+    b.clearControlStates();
+    b.setQuickBarSlot(8);
+    try {
+      const held = b.heldItem;
+      check(
+        held &&
+          held.count === count &&
+          valid() &&
+          w.stack(
+            "minecraft:" + held.name,
+            held.count,
+            fields(held),
+            held.stackSize,
+            "",
+            b.version,
+          ).variantId === this.life.reserve.variantId,
+      );
+      await Promise.race([
+        b.consume(),
+        delay(this.life.profile.hunger.confirmationMs, undefined, {
+          signal,
+        }).then(() => {
+          throw Error("ACK_UNKNOWN");
+        }),
+      ]);
+      check(
+        valid() &&
+          b.food > before &&
+          (b.inventory.slots[44]?.count ?? 0) === count - 1,
+        "ACK_UNKNOWN",
+      );
+    } finally {
+      if (epoch === g.epoch) {
+        b.deactivateItem();
+        if (valid()) b.setQuickBarSlot(slot);
+      }
+    }
+  }
+  close() {
+    this.stopped = true;
+    this.bot?.clearControlStates();
+    this.bot?.end();
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "fixture":"custom-paper",
+  "baseId":"minecraft:paper",
+  "mode":"sim",
+  "rules":"config/custom-items.demo.json",
+  "overrides":{"moveSpecialItems":true,"addCategory":{"id":"tickets","zone":"minerals","priority":100},"bind":{"M2":"tickets"}},
+  "variants":{
+    "plain":{},
+    "ticket":{"customData":{"demo:item_id":"advanced_ticket"},"customModelData":20002},
+    "unknown":{"customModelData":99999},
+    "fake":{"displayName":"高级抽奖券"},
+    "noteA":{"customData":{"demo:item_id":"banknote","serial":"A"}},
+    "noteB":{"customData":{"demo:item_id":"banknote","serial":"B"}},
+    "broken":{"decodeError":true}
+  },
+  "initial":{"IN":[[0,"plain",3],[1,"ticket",16],[2,"unknown",4],[3,"fake",1],[4,"noteA",1],[5,"noteB",1],[6,"broken",1]],"M2":[[0,"ticket",8]],"E1":[]},
+  "expected":{"IN":[[2,"unknown",4],[3,"fake",1],[4,"noteA",1],[5,"noteB",1],[6,"broken",1]],"M2":[[0,"ticket",8],[1,"ticket",16]],"E1":[[0,"plain",3]]},
+  "expectedMovements":2,
+  "expectedObserved":{"custom:advanced_ticket":24,"custom:banknote":2,"minecraft:paper":3,"unresolved":6}
+}

@@ -1,0 +1,47 @@
+# StorageBot operations and recovery
+
+The default simulation keeps physical slots in memory and verified snapshots, tasks and intents in SQLite. The dashboard shows the last observation. Real-server observation is experimental. Real inventory writes remain disabled. See [PROGRESS.md](PROGRESS.md) for coverage and remaining work.
+
+## Windows PowerShell and Linux
+
+Use Node 24 and npm 11 from this directory. The lock pins Mineflayer 4.39.1 and better-sqlite3 13.2.0. The first install requires npm registry access. This project's .npmrc skips lifecycle scripts because the SQLite package ships native prebuilds and npm 11 can attempt an unnecessary node-gyp rebuild during ci. Use supported Windows or Linux x64/arm64 binaries. If a native build is required, prepare Python 3 and Visual Studio Build Tools with Desktop development with C++ on Windows, or Python 3, make and g++ on Linux. Build the approved native dependency separately using its build-release script. Never copy node_modules across platforms.
+
+```sh
+python tools/check_contract.py
+npm ci
+npm run check:config -- --lang en-US
+npm run db:migrate
+npm run verify
+npm run demo
+npm run demo:custom
+npm run demo:recovery
+npm run demo:orders
+npm run demo:survival
+npm start
+```
+
+On Linux use python3 where required. verify builds both applications and runs all demos. Use npm run build for a standalone build or npm run dev for the web build and tsx server. Optional npm run test:browser uses the compiled application and an installed Edge on Windows or Chrome on Linux.
+
+No .env is required. To create one in PowerShell use `if (!(Test-Path .env)) { Copy-Item .env.example .env }`. On Linux use `cp -n .env.example .env`. The dashboard is restricted to http://127.0.0.1:3100. Run `Invoke-RestMethod http://127.0.0.1:3100/api/v1/status` in PowerShell or `curl -fsS http://127.0.0.1:3100/api/v1/status` on Linux. Inspect mode, health, armed, latch and coverage separately. Keep terminal output private and configure external log rotation for 14 days.
+
+## Using the warehouse
+
+- Choose English or 简体中文 in the header. Search by English name, Chinese name, short ID or registry name. Click an item for its locations or a container for its slots. Available stock excludes reserved quantities, stale observations, supply, output, exceptions and cargo in transit.
+- The dashboard starts read-only. Provide a random STORAGEBOT_ADMIN_TOKEN through a private environment and restart to enable administration. The browser holds tokens in memory. Run `npm start -- --help --lang en-US` for console help. Pause and emergency stop revoke authorization. Resume does not arm. After a complete simulation survey use Settings or `arm <warehouseId> <configVersion>`. Real arming is refused.
+- The trusted player editor accepts a verified UUID, expires (UTC milliseconds or null), channels, actions, modes, fixedLabels and maxUnits. Issue a temporary personal grant separately and deliver it through a private channel. Changes invalidate earlier grants. Never share the administrator token. Local commands include trust list, trust add <JSON> CONFIRM, trust update <id> <JSON> CONFIRM and trust disable/remove/grant <id> CONFIRM.
+- Add variants to the order list, choose fixed or dynamic output, preview and confirm. The demo starts with items in OUT. A fixed request waits for that box. OUT2 and OUT3 are dynamic candidates. Use `order create iron_ingot 5 dynamic`, `order list`, `order show <id>` or `order cancel <id>`. Simulated whisper payloads include `get iron_ingot 5 fixed OUT`. A public request such as `!sb get "Iron Ingot" 5 dynamic` is visible to everyone. Only verified senders with a private reply channel are eligible. Deposit in a shared output never proves who collected the items.
+- In Unrecognized items copy safe fields to a draft. Edit both names, category, policy and criteria. Preview the entire registry, publish or load a historical version for a new preview. Unknown variants default to read only. Protect entire materials via policy.protectedBaseIds. Never transfer the simulation key demo:item_id into real rules. Recheck and reauthorize after publication. Hot configuration changes support nonstructural simulation changes only.
+- Hunger below 20 schedules eating. Dedicated food comes first. Ordinary food requires both supply.autoResupply and supply.warehouse.enabled. Set a separate allowedFoods list and minRemainingPerFood (default 64). Reserved slots are excluded. Check sources, consumption and reserves in Survival. Real eating, respawning and return are disabled.
+
+## Backup, recovery and upgrade
+
+1. Pause and reconcile cargo and cursor. Stop with Ctrl+C. Run one instance per database. Run `npm run backup`. Protect the resulting data/backup-TIME.sqlite, private configuration and previous release. Never copy just the main database of an active WAL writer. Keep account caches out of backups and Git.
+2. Run `npm run restore -- data/backup-TIME.sqlite data/restored.sqlite` with a new destination. The tool validates schema 5, integrity and foreign keys, revokes web and persistent grants and preserves safety locks. The backup contains trusted identities and requires restricted access.
+3. Set STORAGEBOT_DB to the new path with the original warehouse configuration. Inspect observations against physical evidence before resuming. Preserve the original. Back up before upgrading. Roll back using the matching previous database, configuration, application and lockfile. Never replay actions based on a restored database alone.
+4. Local blockages allow unrelated work. Explicit denials never trigger write probes. During REVIEW inspect source, destination, transport and cursor. Preserve orders, tasks and steps. Unexplained inventory requires manual investigation. There is no general manual unlock flow yet. Interrupted simulation state cannot be reconstructed from intent alone.
+
+## Pending real-server checks
+
+Use observe only with server approval, a dedicated account and verified coordinates. Prepare config/local.yaml, config/orders.local.yaml and config/survival.local.yaml separately. Replace demo and simulation identifiers. Supply STORAGEBOT_CONFIG, an independent STORAGEBOT_DB, MC_HOST, MC_PORT, MC_USERNAME, MC_VERSION, MC_AUTH and a private MC_PROFILES_DIR. Use Microsoft device authorization locally. Keep STORAGEBOT_ALLOW_WRITE false. Unverified chat sources stay disabled.
+
+Only 1.20.4 is accepted as an observation candidate. In an approved flat test area check movement, empty hands, spawn, dimensions, double chests, barrel access, chunk loading, players and reconnects. Opening a box affects the game. Stop on any discrepancy. Real clicks, authenticated requests, plugin data, disconnect reconciliation, food, death and landing remain unverified. The literal /home is disabled by default and is simulated only. Check each server's rules and landing area. Never induce death. See DESIGN section 12 for the future low-value test procedure.

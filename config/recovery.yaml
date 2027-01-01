@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "authorization": "SESSION_RECOVERY",
+  "ordinaryProbeBudgetPercent": 15,
+  "windowMs": 60000,
+  "backoffFactor": 2,
+  "jitter": 0.2,
+  "successThreshold": 2,
+  "transientFailureThreshold": 3,
+  "maxInFlightProbes": 1,
+  "delayMs": {
+    "PLAYER_BLOCKING": [3000,30000],
+    "PLAYER_ACTIVE": [5000,60000],
+    "PATH_BLOCKED": [15000,600000],
+    "LID_OBSTRUCTED": [30000,900000],
+    "OPEN_TIMEOUT": [30000,1800000],
+    "NO_CAPACITY": [60000,900000],
+    "ZONE_FULL": [300000,1800000],
+    "UNLOADED": [15000,300000],
+    "SLOW_SERVER": [10000,300000]
+  }
+}

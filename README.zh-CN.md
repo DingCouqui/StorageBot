@@ -1,0 +1,47 @@
+# StorageBot 运行与恢复
+
+本版本用于离线验证。默认 sim 只操作本机内存中的箱子，SQLite 保存已确认快照和意图。模拟网站显示最近观测。只读实服适配仍在开发，不能用于生产托管。完整差距见 [PROGRESS.md](PROGRESS.md)。
+
+## 安装与启动
+
+在项目根使用 Node.js 24 和 npm 11。锁文件固定 Mineflayer 4.39.1、better-sqlite3 13.2.0 等版本。首次安装需要 npm 官方源。项目 .npmrc 禁用依赖安装脚本，使用驱动自带的 Windows、Linux x64/arm64 原生预编译文件，避免 npm 11 在 ci 时额外调用 node-gyp。缺少适合本机 ABI 的预编译包时，Windows 安装 Python 3 与 Visual Studio Build Tools 的 C++ 桌面开发组件，Linux 安装 Python 3、make、g++，然后在审核驱动后单独运行该依赖的 build-release。不要跨平台复制 node_modules。
+
+```sh
+python tools/check_contract.py
+npm ci
+npm run check:config -- --lang zh-CN
+npm run db:migrate
+npm run verify
+npm run demo
+npm run demo:custom
+npm run demo:recovery
+npm run demo:orders
+npm run demo:survival
+npm start
+```
+
+Linux 上 Python 命令也可用 python3。verify 包含构建与五个演示。单独构建用 npm run build。npm run dev 先构建前端再以 tsx 启动。浏览器实测可选 npm run test:browser，需要已安装 Edge（Windows）或 Chrome（Linux）和刚构建的 dist。不要向程序传入密码。
+
+保持无 .env 即可本机模拟。按需先检查私有文件是否存在。PowerShell 使用 `if (!(Test-Path .env)) { Copy-Item .env.example .env }`，Linux 用 `cp -n .env.example .env`。默认地址 http://127.0.0.1:3100，仅支持回环地址。Windows 用 `Invoke-RestMethod http://127.0.0.1:3100/api/v1/status`，Linux 用 `curl -fsS http://127.0.0.1:3100/api/v1/status`。区分 mode、health、armed、latch 和覆盖量。没有事件时网页定期重读。日志输出到本地终端，运行方应限制读权限并轮换保留 14 天。
+
+## 操作
+
+- 网页右上切换语言。按中英文、注册名、短名检索库存。查看变体和位置时点物品，查看槽位时点容器详情。可用量仅含可取的已核验存储，扣掉预留。SUPPLY、输出、异常和在途货物不计入可用量。
+- 默认没有管理令牌。需要管理时，通过私有环境提供随机的 STORAGEBOT_ADMIN_TOKEN，重启后在本机网页输入。只在内存使用。命令行帮助用 `npm start -- --help --lang zh-CN`。暂停和紧急停止会撤销授权，恢复不会自动 arm。模拟盘点后可在设置页确认或输入 `arm <warehouseId> <configVersion>`。实服 arm 始终拒绝。
+- 名单页编辑 JSON，填可核验 UUID、有效期 expires（UTC 毫秒或 null）、channels、actions、modes、fixedLabels、maxUnits。保存后单独签发短期个人令牌，通过可信私密渠道交付。修改名单使旧授权失效。个人令牌不得代替管理员令牌。控制台支持 trust list、trust add <JSON> CONFIRM、trust update <id> <JSON> CONFIRM、trust disable/remove/grant <id> CONFIRM。
+- 下单时加入清单，选择固定或动态箱，预览再确认。模拟初始 OUT 已有铁锭，会等待。动态池为 OUT2、OUT3。控制台用 `order create iron_ingot 5 dynamic`、`order list`、`order show <id>`、`order cancel <id>`。模拟私聊支持“取出 铁锭 5 fixed OUT”，公共入口示例为 `!sb get "Iron Ingot" 5 dynamic`。公共请求本身可见。只有已验证身份及私密回执可用时才受理。共享箱只能确认投放，无法证明谁领取。
+- 未知物品页可复制安全字段到草稿，编辑名称、策略和分类，预览整份规则、发布或载入历史重新预览。默认未知只读。受保护材质用 policy.protectedBaseIds。模拟可信键 demo:item_id 不可迁至实服。修改规则后复核并重新授权。配置热更新只支持模拟中的非结构变更。
+- 饥饿条低于 20 安排进食。专箱优先。普通仓库需 supply.autoResupply 与 supply.warehouse.enabled 双开，独立 allowedFoods，按每种原版物品保留 minRemainingPerFood，默认 64，预留槽不参与取用。模拟生存面板显示来源、消费、储备。真实死亡、进食和返回不启用。
+
+## 备份、恢复、升级
+
+1. 暂停，核实无在途、无游标，Ctrl+C 停机。单库单进程。不要复制运行中的 SQLite 主文件。用 `npm run backup` 生成 data/backup-时间.sqlite。妥善保管数据库、私有配置和旧版应用，勿将登录缓存放入备份或 Git。
+2. 用 `npm run restore -- data/backup-时间.sqlite data/restored.sqlite` 恢复到不存在的新路径。工具核验 v5、integrity_check、foreign_key_check，撤销 Web 授权与持久写授权，保留人工锁。备份内容含名单与库存，需要限制访问。
+3. 将 STORAGEBOT_DB 指向恢复副本，使用同一仓库配置，先核验快照及实物。保留原库。版本变更先备份再迁移，回滚使用对应旧锁文件、配置和旧库副本。禁止用数据库回滚重发已发出的动作。
+4. 局部故障时其他可用箱仍可处理，明确拒绝不试写。REVIEW 下仅查看缓存，核实源、目标、运输槽和游标，保留任务、订单、确认步骤。未解释差异不强制销账。当前版本无通用人工解锁流程，需维护者处理。断电重启无法从模拟快照推断未确认实物。
+
+## 联机待验
+
+仅在服规明确允许、账号专用、仓库参数齐全时考虑 observe。分别创建 config/local.yaml、config/orders.local.yaml、config/survival.local.yaml。不要沿用 demo 或 simulation。设置独立数据库、STORAGEBOT_CONFIG、MC_HOST、MC_PORT、MC_USERNAME、MC_VERSION、MC_AUTH 和受限的 MC_PROFILES_DIR。Microsoft 设备授权仅本机交互。未验证的离线身份不接收聊天请求。STORAGEBOT_ALLOW_WRITE 保持 false。
+
+当前仅接受 1.20.4 作为只读候选。先在平地封闭测试区核验移动、空手开箱、出生位置、双箱、区块、玩家与连接事件。开箱也会影响世界。任何风险先停机。真实点击、四入口身份、插件行为、断线对账、补给、重生和落点均待验。固定 /home 默认关闭，须逐服确认服规和安全落点，当前仅模拟。绝不主动制造死亡。后续低价值验证流程见 DESIGN 第 12 节。

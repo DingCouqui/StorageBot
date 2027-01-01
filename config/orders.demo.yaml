@@ -1,0 +1,17 @@
+{
+ "schemaVersion":1,
+ "channels":{"WHISPER":true,"PUBLIC":true,"WEB":true,"CONSOLE":true},
+ "publicPrefix":"!sb",
+ "defaultMode":"DYNAMIC",
+ "fixedLabels":["OUT"],
+ "dynamicPool":["OUT2","OUT3"],
+ "requestLimitPerMinute":6,
+ "maxOpenOrdersPerOwner":2,
+ "maxLines":12,
+ "maxUnits":1728,
+ "repeatWindowMs":10000,
+ "emptyCooldownMs":30000,
+ "waitTimeoutMs":900000,
+ "webGrantTtlMs":3600000,
+ "trustedPlayers":[]
+}

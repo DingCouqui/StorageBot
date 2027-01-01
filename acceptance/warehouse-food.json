@@ -1,0 +1,65 @@
+[
+  {
+    "enabled": false,
+    "item": "minecraft:bread",
+    "stock": 100,
+    "reserved": 0,
+    "special": 64,
+    "supply": 0,
+    "expectedFromWarehouse": 0
+  },
+  {
+    "enabled": true,
+    "item": "minecraft:bread",
+    "stock": 100,
+    "reserved": 20,
+    "special": 64,
+    "supply": 0,
+    "expectedFromWarehouse": 16
+  },
+  {
+    "enabled": true,
+    "item": "minecraft:bread",
+    "stock": 64,
+    "reserved": 0,
+    "special": 64,
+    "supply": 0,
+    "expectedFromWarehouse": 0
+  },
+  {
+    "enabled": true,
+    "item": "minecraft:bread",
+    "stock": 150,
+    "reserved": 0,
+    "special": 64,
+    "supply": 40,
+    "expectedFromWarehouse": 0
+  },
+  {
+    "enabled": true,
+    "item": "minecraft:apple",
+    "stock": 150,
+    "reserved": 0,
+    "special": 64,
+    "supply": 0,
+    "expectedFromWarehouse": 0
+  },
+  {
+    "enabled": true,
+    "item": "minecraft:cooked_beef",
+    "stock": 150,
+    "reserved": 0,
+    "special": 64,
+    "supply": 0,
+    "expectedFromWarehouse": 32
+  },
+  {
+    "enabled": true,
+    "item": "minecraft:baked_potato",
+    "stock": 70,
+    "reserved": 0,
+    "special": 64,
+    "supply": 0,
+    "expectedFromWarehouse": 6
+  }
+]
