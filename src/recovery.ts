@@ -121,8 +121,8 @@ export class Safety {
       this.store.c.sim;
     if (!this.armed) this.intent = false;
   }
-  allows(keys: string[], op: string) {
-    return !this.blocks.some(
+  allows(keys: string[], op: string, blocks = this.blocks) {
+    return !blocks.some(
       (b) =>
         (b.scope === "GLOBAL" || keys.includes(b.scope_key)) &&
         [

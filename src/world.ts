@@ -1,5 +1,5 @@
 import { randomUUID as uuid } from "node:crypto";
-import { check, type Warehouse } from "./config.js";
+import { check, inside, type Pos, type Warehouse } from "./config.js";
 import {
   capacity,
   classify,
@@ -21,6 +21,8 @@ export type Box = Warehouse["containers"][number] & {
   due: number;
   last: number;
   ok: boolean;
+  other?: Pos;
+  changed?: number;
 };
 export type Move = {
   a: Box;
@@ -71,7 +73,19 @@ export class World {
           this.revision,
         ).rules_json,
       );
-    for (const a of w.containers) {
+    const known = new Set(w.containers.map((a) => a.id));
+    const found: Warehouse["containers"] = db
+      .rows(
+        "select * from containers where role='READ_ONLY' and retired_ms is null",
+      )
+      .filter((r) => !known.has(r.label))
+      .map((r) => ({
+        id: r.label,
+        kind: r.kind,
+        role: "READ_ONLY",
+        at: [r.x, r.y, r.z],
+      }));
+    for (const a of [...w.containers, ...found]) {
       if (a.role === "IGNORED") continue;
       let row = db.one(
         "select * from containers where label=? and retired_ms is null",
@@ -124,6 +138,11 @@ export class World {
       }
       this.boxes.push({
         ...a,
+        at: [row.x, row.y, row.z],
+        other: row.other_half_json
+          ? JSON.parse(row.other_half_json)
+          : undefined,
+        changed: row.changed_ms ?? undefined,
         category: row.category_id ?? undefined,
         uid: row.id,
         generation: row.generation,
@@ -132,12 +151,75 @@ export class World {
         version: row.version,
         dirty: row.dirty_seq,
         active: false,
-        cool: 0,
-        due: 0,
+        cool: row.cooldown_until_ms ?? 0,
+        due:
+          row.dirty_ms == null ? 0 : row.dirty_ms + db.c.timing.lidDebounceMs,
         last: row.scanned_ms ?? -1,
         ok: false,
       });
     }
+  }
+  discover(pair: Pos[], kind: "barrel" | "chest") {
+    const wh = this.c.warehouse,
+      at = pair[0];
+    if (
+      this.c.sim ||
+      !at ||
+      !wh.discover.includes(kind) ||
+      pair.length > 2 ||
+      pair.some(
+        (p) =>
+          !inside(wh.bounds, p) ||
+          wh.denyAreas.some((d) => inside(d, p)) ||
+          wh.containers.some((c) => String(c.at) === String(p)) ||
+          this.boxes.some(
+            (a) => String(a.at) === String(p) || String(a.other) === String(p),
+          ),
+      )
+    )
+      return;
+    const label = "found." + at.join(".");
+    if (wh.containers.some((a) => a.id === label)) return;
+    const uid = uuid(),
+      generation = this.generation(at, label),
+      capacity = 27 * pair.length,
+      zone = wh.zones.find((z) => inside(z, at))?.id,
+      other = pair[1],
+      type = other ? "double_chest" : kind;
+    this.db.tx(() => {
+      this.db.run(
+        "insert into containers(id,warehouse_id,label,generation,x,y,z,other_half_json,kind,role,zone_id,capacity) values(?,?,?,?,?,?,?,?,?,'READ_ONLY',?,?)",
+        uid,
+        wh.id,
+        label,
+        generation,
+        ...at,
+        other ? JSON.stringify(other) : null,
+        type,
+        zone ?? null,
+        capacity,
+      );
+      this.db.run("update warehouses set revision=revision+1");
+    });
+    this.boxes.push({
+      id: label,
+      uid,
+      generation,
+      kind: type,
+      at,
+      other,
+      role: "READ_ONLY",
+      zone,
+      version: 0,
+      dirty: 0,
+      last: -1,
+      slots: Array(capacity).fill(null),
+      physical: Array(capacity).fill(null),
+      ok: false,
+      active: false,
+      cool: 0,
+      due: 0,
+    });
   }
   retire(a: Box, confirmed: boolean) {
     a.ok = false;
@@ -218,6 +300,8 @@ export class World {
     if (index >= 0) s.run("insert into supply_sources values(?,?)", uid, index);
     this.boxes.push({
       ...a,
+      at: primary,
+      other,
       uid,
       generation: this.db.one(
         "select generation from containers where id=?",
@@ -287,7 +371,9 @@ export class World {
       this.now() - a.last <
         (a.role === "INPUT"
           ? this.c.timing.inputPollMs
-          : this.c.timing.normalPollMs)
+          : a.changed !== undefined && this.now() - a.changed < 600000
+            ? this.c.timing.hotPollMs
+            : this.c.timing.normalPollMs)
     );
   }
   scan(a: Box, seq = a.dirty, task: string | null = null) {
@@ -374,6 +460,7 @@ export class World {
       );
     });
     a.version += +changed;
+    if (changed) a.changed = t;
     a.last = t;
     a.slots = copy;
     a.ok = true;
@@ -498,21 +585,104 @@ export class World {
       this.now() - rows[0].updated_ms < 1800000
     );
   }
-  plan(compact = false): Move | undefined {
+  preview() {
+    const boxes = this.boxes.map((a) => ({ ...a, slots: a.slots.slice() }));
+    const moves: {
+      src: string;
+      from: number;
+      dst: string;
+      to: number;
+      baseId: string;
+      variantId: string;
+      count: number;
+      route: string;
+      category: string | null;
+    }[] = [];
+    const deadline = performance.now() + 200;
+    let limited = false;
+    const unavailable = boxes.filter((a) => !this.fresh(a)).map((a) => a.id);
+    const held = new Set(
+      this.db
+        .rows(
+          "select container_id,slot from order_allocations where state='HELD'",
+        )
+        .map((r) => r.container_id + ":" + r.slot),
+    );
+    const blocked = this.safety.blocks;
+    const options = { boxes, held, blocked, deadline };
+    while (true) {
+      const m =
+        this.plan(false, options) ??
+        (this.c.policy.autoCompact ? this.plan(true, options) : undefined);
+      if (performance.now() >= deadline || moves.length >= 100) {
+        limited = true;
+        break;
+      }
+      if (!m) break;
+      const { a, b, i, j, n } = m,
+        x = a.slots[i]!,
+        d = b.slots[j];
+      const assign = b.role === "STORAGE" && !b.category && !!x.category;
+      moves.push({
+        src: a.id,
+        from: i,
+        dst: b.id,
+        to: j,
+        baseId: x.baseId,
+        variantId: x.variantId,
+        count: n,
+        category: x.category,
+        route: assign
+          ? "assign"
+          : a === b
+            ? "compact"
+            : b.role === "EXCEPTION"
+              ? "exception"
+              : b.role === "OVERFLOW"
+                ? "overflow"
+                : a.role === "OVERFLOW"
+                  ? "return"
+                  : "sort",
+      });
+      if (assign) b.category = x.category!;
+      a.slots[i] = x.count === n ? null : { ...x, count: x.count - n };
+      b.slots[j] = { ...x, count: (d?.count ?? 0) + n };
+    }
+    return {
+      moves,
+      limited,
+      unavailable,
+      revision: this.db.meta.revision,
+      ruleRevision: this.revision,
+    };
+  }
+  plan(
+    compact = false,
+    preview?: {
+      boxes: Box[];
+      held: Set<string>;
+      blocked: Safety["blocks"];
+      deadline: number;
+    },
+  ): Move | undefined {
+    const boxes = preview?.boxes ?? this.boxes;
+    const held = (a: Box, i: number) =>
+      preview ? preview.held.has(a.uid + ":" + i) : this.held(a, i);
+    const valid = (a: Box) => this.fresh(preview ? this.box(a.uid) : a);
     const rank = ["STORAGE", "INPUT", "OVERFLOW", "MIXED"];
-    for (const a of this.boxes
+    for (const a of boxes
       .slice()
       .sort(
         (a, b) =>
           rank.indexOf(a.role) - rank.indexOf(b.role) ||
           a.id.localeCompare(b.id),
       )) {
-      if (!rank.includes(a.role) || !this.fresh(a)) continue;
+      if (!rank.includes(a.role) || !valid(a)) continue;
       for (const [i, x] of a.slots.entries()) {
         if (
           !x?.movable ||
-          this.held(a, i) ||
-          !this.safety.allows(keys(a, i, x), "WITHDRAW")
+          held(a, i) ||
+          !this.safety.allows(keys(a, i, x), "WITHDRAW", preview?.blocked)
         )
           continue;
         const merge =
@@ -523,7 +693,8 @@ export class World {
           (r) => r.id === x.category,
         )?.zone;
         const choices: { b: Box; j: number; p: number; n: number }[] = [];
-        for (const b of this.boxes) {
+        for (const b of boxes) {
+          if (preview && performance.now() >= preview.deadline) return;
           if (merge ? b !== a : b === a) continue;
           let priority = 0;
           if (!merge) {
@@ -539,13 +710,20 @@ export class World {
             else if (!b.category && !b.slots.some(Boolean)) priority = 3;
             else if (b.category !== x.category) continue;
           }
-          if (!this.safety.allows(keys(b, undefined, x), "DEPOSIT")) continue;
+          if (
+            !this.safety.allows(
+              keys(b, undefined, x),
+              "DEPOSIT",
+              preview?.blocked,
+            )
+          )
+            continue;
           if (this.coolPair(a, b, x)) continue;
           for (const [j, d] of b.slots.entries()) {
-            if (d && this.held(b, j)) continue;
+            if (d && held(b, j)) continue;
             if (
               (merge && (!d || j >= i)) ||
-              !this.safety.allows(keys(b, j, x), "DEPOSIT")
+              !this.safety.allows(keys(b, j, x), "DEPOSIT", preview?.blocked)
             )
               continue;
             const n = Math.min(x.count, capacity(x, d));
@@ -567,7 +745,7 @@ export class World {
         const best = choices.sort(
           (l, r) => l.p - r.p || l.b.id.localeCompare(r.b.id) || l.j - r.j,
         )[0];
-        if (best && this.fresh(best.b))
+        if (best && valid(best.b))
           return {
             a,
             i,

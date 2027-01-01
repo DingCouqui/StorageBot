@@ -44,13 +44,15 @@ No .env is required. To create one in PowerShell use `if (!(Test-Path .env)) { C
 
 Use observe only with server approval, a dedicated account and verified coordinates. Prepare config/local.yaml, config/orders.local.yaml and config/survival.local.yaml separately. Replace demo and simulation identifiers. Supply STORAGEBOT_CONFIG, an independent STORAGEBOT_DB, MC_HOST, MC_PORT, MC_USERNAME, MC_VERSION, MC_AUTH and a private MC_PROFILES_DIR. Use Microsoft device authorization locally. Keep STORAGEBOT_ALLOW_WRITE false. Unverified chat sources stay disabled.
 
-Only 1.20.4 is accepted as an observation candidate. In an approved flat test area check movement, empty hands, spawn, dimensions, double chests, barrel access, chunk loading, players and reconnects. Opening a box affects the game. Stop on any discrepancy. Real clicks, authenticated requests, plugin data, disconnect reconciliation, food, death and landing remain unverified. The literal /home is disabled by default and is simulated only. Check each server's rules and landing area. Never induce death. See DESIGN section 12 for the future low-value test procedure.
+The resident observer accepts 1.20.4 and 26.1. For the local 26.4.1 test server use `STORAGEBOT_MODE=observe` and `MC_VERSION=26.1` with the ViaProxy frontend. Supply real coordinates in `config/local.yaml` and use a dedicated database. Avoid concurrent sessions or sharing a database with a one-shot test. This resident workflow awaits validation. The bot can walk and open containers within the approved area. Inventory writes remain disabled. The optional /home command is simulated only. Never induce death.
+
+Administrators can start, inspect and cancel full surveys in Settings or rescan one container in Containers. Discovered containers are read-only. Double chests use their primary coordinate. Cancellation preserves existing inventory and regular polling continues. Expand the unverified containers and missing chunks for partial coverage. Sorting previews use the latest snapshots and show one-based slot numbers. The preview flags truncation at the time limit or 100 moves. It never authorizes or executes transfers.
 
 ## Local Paper 26.4.1 testing
 
 Use Paper 26.4.1 build 73 (protocol 779) for subsequent server tests. If stopped, launch D:\Workspace\TEST\Paper-26.4.1\start.bat and wait for Done. Then launch D:\Workspace\TEST\ViaProxy-StorageBot\start-proxy.bat. ViaProxy 3.5.1 uses the bundled Java 25 and binds 127.0.0.1:25568, forwarding to 127.0.0.1:25565 with backend version 26.4.1 and authentication NONE. Keep both local.
 
-Run npm run test:paper from this project. The dedicated offline test identity uses Mineflayer protocol 26.1. This passive probe checks spawn, loaded blocks and health and hunger for ten seconds before disconnecting. The server and proxy may record normal login events and player data. Avoid simultaneous sessions with the same identity. The general 1.20.4 observer is incompatible with this proxy profile. No warehouse movement or inventory actions have been validated. The standard simulation and verify commands remain offline.
+Run npm run test:paper from this project. The dedicated offline test identity uses Mineflayer protocol 26.1. This passive probe checks spawn, loaded blocks and health and hunger for ten seconds before disconnecting. The server and proxy may record normal login events and player data. Avoid simultaneous sessions with the same identity. The standard simulation and verify commands remain offline.
 
 ### Two-barrel test
 

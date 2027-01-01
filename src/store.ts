@@ -65,6 +65,17 @@ export class Store {
             c.version,
           );
         check(this.meta.configVersion === c.version, "CONFIG_CHANGED");
+        if (!c.sim) {
+          const t = Date.now();
+          this.run(
+            "update scan_sessions set state='CANCELLED',finished_ms=? where state='RUNNING'",
+            t,
+          );
+          this.run(
+            "update tasks set status='CANCELLED',updated_ms=?,error_code='INTERRUPTED' where status='RUNNING' and kind in ('SCAN','RESCAN') and not exists(select 1 from reservations where task_id=tasks.id)",
+            t,
+          );
+        }
         for (const a of w.zones)
           this.run(
             "insert or ignore into zones values(?,?,?)",

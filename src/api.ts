@@ -140,8 +140,12 @@ export class App {
           revision: meta.revision,
           observedAt: w.now(),
           coverage: {
-            total: c.warehouse.containers.filter((a) => a.role !== "IGNORED")
-              .length,
+            total: new Set([
+              ...c.warehouse.containers
+                .filter((a) => a.role !== "IGNORED")
+                .map((a) => a.id),
+              ...w.boxes.map((a) => a.id),
+            ]).size,
             verified: w.boxes.filter((a) => w.fresh(a)).length,
           },
           health: g.health,
@@ -228,6 +232,24 @@ export class App {
                 pending: s.rows("select id from tasks where status='REVIEW'")
                   .length,
                 queue: this.queue.length,
+                canScan: adminUser,
+                survey:
+                  !c.sim && adminUser
+                    ? (() => {
+                        const row = s.one(
+                          "select * from scan_sessions order by started_ms desc,rowid desc limit 1",
+                        );
+                        return row
+                          ? {
+                              id: row.id,
+                              state: row.state,
+                              started: row.started_ms,
+                              finished: row.finished_ms,
+                              ...JSON.parse(row.coverage_json),
+                            }
+                          : null;
+                      })()
+                    : undefined,
                 chat: c.sim ? "SIM" : "DISABLED",
               });
             case "inventory":
@@ -329,6 +351,7 @@ export class App {
                 role: c.s?.supply.sources.includes(a.id) ? "SUPPLY" : a.role,
                 zone: a.zone,
                 at: a.at,
+                otherHalf: a.other,
                 category: a.category,
                 state: w.fresh(a) ? "SYNCED" : a.active ? "DIRTY" : "STALE",
                 version: a.version,
@@ -530,12 +553,34 @@ export class App {
             return { latch: g.latch, armed: g.armed };
           }
           if (root === "scan") {
-            check(c.sim && ["all", "container"].includes(b.scope), "NOT_READY");
+            if (!c.sim && id && sub === "cancel" && !last) {
+              check(
+                s.run(
+                  "update scan_sessions set state='CANCELLED',finished_ms=? where id=? and state='RUNNING'",
+                  w.now(),
+                  id,
+                ).changes === 1,
+                "STALE_PLAN",
+              );
+              s.run(
+                "update tasks set status='CANCELLED',updated_ms=? where id=? and kind in ('SCAN','RESCAN') and status='RUNNING'",
+                w.now(),
+                id,
+              );
+              return { id, state: "CANCELLED" };
+            }
+            check(
+              !id &&
+                (c.sim || (g.connected && g.latch === "NONE")) &&
+                ["all", "container"].includes(b.scope),
+              "NOT_READY",
+            );
             const a = b.scope === "container" ? w.box(b.containerId) : null;
             return a ? enqueue("RESCAN", { uid: a.uid }) : enqueue("SCAN");
           }
           if (root === "organize") {
             check(b.scope === "warehouse" && typeof b.dryRun === "boolean");
+            if (b.dryRun && b.detail === true) return w.preview();
             const m = w.plan();
             if (b.dryRun)
               return m ? { src: m.a.id, dst: m.b.id, count: m.n } : null;

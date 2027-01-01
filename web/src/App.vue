@@ -448,8 +448,7 @@ const headers = {
               <tbody>
                 <tr v-for="x in rows" :key="x.variantId">
                   <td>
-                    <button @click="selected = x">{{ item(x) }}</button
-                    ><small
+                    <button @click="selected = x">{{ item(x) }}</button><small
                       >{{ x.baseId }} · {{ x.variantId.slice(0, 8) }}</small
                     >
                   </td>
@@ -460,8 +459,10 @@ const headers = {
                       v-if="tab === 'custom-items/unknown'"
                       @click="newRule(x)"
                     >
-                      {{ u("copy") }}</button
-                    ><button v-if="x.available" @click="add(x)">
+                      {{ u("copy") }}</button><button
+                      v-if="x.available"
+                      @click="add(x)"
+                    >
                       {{ u("add") }}
                     </button>
                   </td>
@@ -576,6 +577,17 @@ const headers = {
                   <td>
                     <button @click="details(x)">{{ u("details") }}</button>
                     <button
+                      v-if="tab === 'containers' && status.canScan"
+                      @click="
+                        action('scan', {
+                          scope: 'container',
+                          containerId: x.id,
+                        })
+                      "
+                    >
+                      {{ u("rescanOne") }}
+                    </button>
+                    <button
                       v-if="
                         tab === 'orders' &&
                         ['QUEUED', 'WAITING', 'DELIVERING'].includes(x.status)
@@ -674,9 +686,43 @@ const headers = {
         >
         <template v-if="tab === 'settings'"
           ><p>{{ status.warehouseId }} · {{ status.configVersion }}</p>
+          <section v-if="status.survey" aria-live="polite">
+            <strong
+              >{{ u("survey") }} ·
+              {{ u("scan_" + status.survey.state) }}</strong
+            >
+            <p>
+              {{ date(status.survey.started) }} · {{ u("coverage") }}
+              {{ status.survey.done?.length ?? 0 }} /
+              {{ status.survey.expected?.length ?? "—" }}
+            </p>
+            <progress
+              v-if="status.survey.expected?.length"
+              :value="status.survey.done.length"
+              :max="status.survey.expected.length"
+            ></progress>
+            <details
+              v-for="k in ['failed', 'unloaded', 'missingChunks', 'unresolved']"
+              :key="k"
+              v-show="status.survey[k]?.length"
+            >
+              <summary>
+                {{ u("scan_" + k) }} ({{ status.survey[k]?.length }})
+              </summary>
+              <p>{{ status.survey[k]?.join(" · ") }}</p>
+            </details>
+            <button
+              v-if="status.survey.state === 'RUNNING'"
+              @click="action('scan/' + status.survey.id + '/cancel')"
+            >
+              {{ u("cancelSurvey") }}
+            </button>
+          </section>
           <section class="bar">
             <button
-              v-for="k in ['pause', 'resume', 'stop', 'arm']"
+              v-for="k in status.mode === 'sim'
+                ? ['pause', 'resume', 'stop', 'arm']
+                : ['pause', 'resume', 'stop']"
               :class="{ danger: k === 'stop' }"
               @click="
                 action(
@@ -690,14 +736,22 @@ const headers = {
                 )
               "
             >
-              {{ t("action." + k) }}</button
-            ><button @click="action('scan', { scope: 'all' })">
+              {{ t("action." + k) }}</button><button
+              @click="action('scan', { scope: 'all' })"
+            >
               {{ t("action.scan") }}</button
             ><button
-              @click="action('organize', { scope: 'warehouse', dryRun: true })"
+              @click="
+                action('organize', {
+                  scope: 'warehouse',
+                  dryRun: true,
+                  detail: true,
+                })
+              "
             >
               {{ u("preview") }} · {{ t("action.organize") }}</button
             ><button
+              v-if="status.mode === 'sim'"
               @click="action('organize', { scope: 'warehouse', dryRun: false })"
             >
               {{ t("action.organize") }}</button
@@ -711,7 +765,44 @@ const headers = {
             </button>
           </section></template
         >
-        <pre v-if="preview">{{ preview }}</pre>
+        <section v-if="preview?.moves && tab === 'settings'">
+          <h3>{{ u("movePreview") }} · {{ number(preview.moves.length) }}</h3>
+          <p
+            v-if="
+              preview.revision !== status.revision ||
+              preview.ruleRevision !== status.ruleRevision
+            "
+          >
+            {{ u("outdatedPlan") }}
+          </p>
+          <p v-if="preview.limited">{{ u("partialPlan") }}</p>
+          <p v-if="preview.unavailable.length">
+            {{ u("scan_failed") }} · {{ preview.unavailable.join(" · ") }}
+          </p>
+          <table v-if="preview.moves.length">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>{{ u("item") }}</th>
+                <th>{{ u("moveSlots") }}</th>
+                <th>{{ u("reason") }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(m, i) in preview.moves" :key="i">
+                <td>{{ i + 1 }}</td>
+                <td :title="m.variantId">
+                  {{ m.baseId }} × {{ number(m.count) }}
+                </td>
+                <td>
+                  {{ m.src }} [{{ m.from + 1 }}] → {{ m.dst }} [{{ m.to + 1 }}]
+                </td>
+                <td>{{ u("route_" + m.route) }} {{ m.category ?? "" }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </section>
+        <pre v-else-if="preview">{{ preview }}</pre>
         <aside v-if="selected">
           <button @click="selected = null">{{ u("home") }}</button>
           <pre>{{ selected }}</pre>
