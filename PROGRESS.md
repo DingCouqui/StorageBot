@@ -47,3 +47,9 @@ M6 · README.zh-CN.md、README.en-US.md、.github/workflows/verify.yml、tools/b
 用户指定 D:\Workspace\TEST 供实测，后端固定 Paper 26.4.1 #73，不降级地图。ViaProxy 3.5.1 官方发布包 SHA-256 d2e5a69bea90e3b5d9e1c8be182070f9af22b008d1ba2ddae998bd3961be660c。配置位于 TEST\ViaProxy-StorageBot，仅本机监听。此前关于未连接的描述仅对应初始离线交付。
 
 1.20.4 客户端在 CHANGE_DIFFICULTY 转译失败，1.21.11 在 custom_click_action 解码失败。独立 npm run test:paper 使用 26.1 经代理进入 26.4.1 PLAY，主世界区块连续观测 10043 ms，hp 20、food 20，拦截监测动作数 0，主动退出。未测试真实仓库、开箱、移动、聊天权限、搬运与死亡。未切换默认模式，真实写入仍禁用。
+
+## Paper 26.4.1 实物更新 · 2027-01-01
+
+- 测试服经用户授权布置。独立创造角色从空地放置两只普通木桶，并将 64 个原版圆石放入源桶第 0 槽。未使用管理指令，布置脚本未纳入机器人。私有坐标和 SQLite 库已忽略。
+- src/adapters/paper-endpoint.ts 核验回环地址、ViaProxy 和后端版本。src/adapters/paper-test.ts 支持 --nearby。src/adapters/paper-warehouse.ts 限定两个测试桶、固定站位、独立库。第一次 observe 读到两个 27 槽容器，64/0。单次显式 arm 后复读 64/0。使用共享 exact 规划精确槽点击，每个有效槽点击请求完整窗口同步，等待服务端 window_items 并核对槽位和游标。取出后重开 59/背包 5，投放后重开 5/背包 0，再核源桶 59。断开后独立 observe 仍为 59/5，其他槽全空，背包和游标为空。
+- 实库三轮 COMPLETE，唯一任务 COMPLETED，planned/taken/deposited 均为 5，TAKE 7/7、PUT 2/2，预留 0，integrity_check ok，foreign_key_check 无行。可用 npm run test:paper:scan 只读复核。A10 的单源拆分路径有实服证据，未覆盖同物品多源槽。以上补充先前的被动联机记录。限定试验不授予常驻机器人写权限。

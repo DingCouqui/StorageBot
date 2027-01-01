@@ -51,3 +51,9 @@ Only 1.20.4 is accepted as an observation candidate. In an approved flat test ar
 Use Paper 26.4.1 build 73 (protocol 779) for subsequent server tests. If stopped, launch D:\Workspace\TEST\Paper-26.4.1\start.bat and wait for Done. Then launch D:\Workspace\TEST\ViaProxy-StorageBot\start-proxy.bat. ViaProxy 3.5.1 uses the bundled Java 25 and binds 127.0.0.1:25568, forwarding to 127.0.0.1:25565 with backend version 26.4.1 and authentication NONE. Keep both local.
 
 Run npm run test:paper from this project. The dedicated offline test identity uses Mineflayer protocol 26.1. This passive probe checks spawn, loaded blocks and health and hunger for ten seconds before disconnecting. The server and proxy may record normal login events and player data. Avoid simultaneous sessions with the same identity. The general 1.20.4 observer is incompatible with this proxy profile. No warehouse movement or inventory actions have been validated. The standard simulation and verify commands remain offline.
+
+### Two-barrel test
+
+An independent fixture character prepared two ordinary barrels on the local test world. With the private config/local.yaml in place, run `npm run test:paper:scan` to inspect both barrels from the designated standing position. Opening a barrel affects the game. This command issues no item clicks. Keep the player away and the transport inventory empty. Preserve data/paper-test-2641.sqlite and its operation history.
+
+The isolated paper-warehouse test transferred five cobblestone from a stack of 64. It does not enable general live automation. Chests, walking, player interference and mid-transfer disconnects remain unverified.
