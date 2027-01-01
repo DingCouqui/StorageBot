@@ -5,7 +5,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import { Survey, nextSurvey } from "./survey.js";
 import { check, inside, walk, type Pos } from "../config.js";
 import { halves, path } from "../space.js";
-import { World, type Box, type Slots } from "../world.js";
+import { once } from "node:events";
+import { Resident, type Visit } from "./resident.js";
+import { World, keys, snap, type Box, type Slots } from "../world.js";
 import { type Stack, capacity } from "../items/index.js";
 import type { Survival } from "../survival/index.js";
 export const readVersions = ["1.20.4", "26.1"];
@@ -294,7 +296,7 @@ export class Observer {
       "MC_VERSION",
     );
     if (g.latch !== "NONE") {
-      if (g.latch !== "REVIEW") setTimeout(() => this.start(), 1000).unref();
+      setTimeout(() => this.start(), 1000).unref();
       return;
     }
     this.vitalsAt = 0;
@@ -334,10 +336,28 @@ export class Observer {
       if (!current()) return;
       this.generation++;
       this.bot = undefined;
+      w.busy = false;
+      w.resident = undefined;
       this.self.clear();
       this.session?.finish(true);
       this.session = undefined;
       g.disconnect();
+      if (
+        w.db.one(
+          "select 1 from transfer_steps s join transfers t on s.task_id=t.task_id where s.confirmed_ms is null and t.phase not in ('COMPLETED','CANCELLED')",
+        )
+      ) {
+        w.db.tx(() => {
+          g.stop("REVIEW");
+          w.db.run(
+            "update transfers set phase='REVIEW' where phase not in ('COMPLETED','CANCELLED') and task_id in (select task_id from transfer_steps where confirmed_ms is null)",
+          );
+          w.db.run(
+            "update tasks set status='REVIEW',error_code='ACK_UNKNOWN',updated_ms=? where id in (select task_id from transfers where phase='REVIEW')",
+            w.now(),
+          );
+        });
+      }
       for (const a of w.boxes) a.ok = false;
       w.db.run(
         "update containers set sync_state='STALE',availability='UNLOADED'",
@@ -349,13 +369,19 @@ export class Observer {
             1000 *
             (0.8 + 0.4 * Math.random()),
         ).unref();
-      else if (g.latch !== "REVIEW") {
+      else {
         if (g.latch === "NONE") g.stop("PAUSE");
         this.attempt = 0;
         setTimeout(() => this.start(), 1000).unref();
       }
     });
     bot.on("death", stop);
+    bot.on("forcedMove", () => {
+      if (!current() || !spawned || !(g.armed || g.intent)) return;
+      bot.clearControlStates();
+      g.stop("PAUSE");
+      for (const a of w.boxes) a.ok = false;
+    });
     bot.on("health", () => {
       if (current()) {
         if (bot.health < this.life.hp) this.life.hurt = w.now();
@@ -501,6 +527,213 @@ export class Observer {
         [0, 1].every((y) => bot.blockAt(v.offset(0, y, 0))?.name === "air")
       );
     };
+    const connection = new AbortController();
+    bot.once("end", () => connection.abort());
+    const visit: Visit = async (a, force, action, task = null, expected) => {
+      guard();
+      let verified = false;
+      const unavailable = (state: string) => {
+        a.ok = false;
+        w.db.run(
+          "update containers set sync_state='STALE',availability=? where id=?",
+          state,
+          a.uid,
+        );
+      };
+      const h = half(a.at);
+      const double = a.kind === "double_chest",
+        pair = h ? halves(wh, h, half) : [];
+      if (
+        !h ||
+        h.kind !== (double ? "chest" : a.kind) ||
+        pair.length !== (double ? 2 : 1) ||
+        !wh.discover.some((k) => k === h.kind) ||
+        String(pair[0]) !== String(a.at) ||
+        (double &&
+          JSON.stringify(pair[1]) !==
+            w.db.one("select other_half_json from containers where id=?", a.uid)
+              .other_half_json)
+      ) {
+        unavailable(!h || (a.other && !half(a.other)) ? "UNLOADED" : "BLOCKED");
+        return false;
+      }
+      if (nearby(a)) {
+        if (!a.active) w.event(a, true);
+        return false;
+      }
+      if (a.active) {
+        w.event(a, false);
+        return false;
+      }
+      if (
+        w.now() < a.due ||
+        w.now() < a.cool ||
+        (!force && w.fresh(a)) ||
+        !g.allows(keys(a), "OPEN")
+      )
+        return false;
+      const v = new Vec3(...a.at),
+        target = v.offset(0.5, 0.5, 0.5);
+      const route = path(
+        wh,
+        coords(bot.entity.position),
+        (p) => new Vec3(...p).offset(0.5, 1.62, 0.5).distanceTo(target) < 3.6,
+        floor,
+      );
+      if (!route.length) {
+        unavailable("UNREACHABLE");
+        return false;
+      }
+      const until = w.now() + w.c.timing.movementTimeoutMs;
+      steps: for (const step of route.slice(1)) {
+        const at = new Vec3(...step).offset(0.5, 0, 0.5);
+        try {
+          while (bot.entity.position.distanceTo(at) > 0.25) {
+            guard();
+            if (nearby(a)) {
+              w.event(a, true);
+              break steps;
+            }
+            check(
+              floor(step) &&
+                w.now() < until &&
+                bot.entity.position.distanceTo(at) < 1.35,
+            );
+            await bot.lookAt(at.offset(0, 1.62, 0), true);
+            guard();
+            bot.setControlState("forward", true);
+            await delay(45);
+          }
+        } finally {
+          bot.clearControlStates();
+        }
+      }
+      if (a.active) return false;
+      await delay(300);
+      guard();
+      if (
+        nearby(a) ||
+        bot.currentWindow ||
+        bot.heldItem ||
+        bot.inventory.slots[45] ||
+        bot.inventory.selectedItem
+      )
+        return false;
+      const block = bot.blockAt(v);
+      if (
+        !block ||
+        block.name !== h.kind ||
+        JSON.stringify(halves(wh, half(a.at)!, half)) !== JSON.stringify(pair)
+      ) {
+        unavailable("BLOCKED");
+        return false;
+      }
+      await bot.lookAt(target, true);
+      guard();
+      if (nearby(a)) {
+        w.event(a, true);
+        return false;
+      }
+      if (!bot.blockAtCursor(4)?.position.equals(v)) {
+        unavailable("UNREACHABLE");
+        return false;
+      }
+      const seq = a.dirty;
+      this.self.add(a.uid);
+      const [win, [packet]] = await Promise.race([
+        Promise.all([
+          bot.openContainer(block),
+          once(bot._client, "window_items", {
+            signal: AbortSignal.any([
+              connection.signal,
+              AbortSignal.timeout(w.c.timing.interactionTimeoutMs),
+            ]),
+          }),
+        ]),
+        delay(w.c.timing.interactionTimeoutMs).then(() => {
+          throw Error("OPEN_TIMEOUT");
+        }),
+      ]);
+      guard();
+      check(
+        packet.windowId === win.id &&
+          packet.items.length === a.slots.length + 36 &&
+          (bot.version !== "26.1" || packet.carriedItem !== undefined) &&
+          Object.is(bot.currentWindow, win) &&
+          win.inventoryStart === a.slots.length &&
+          win.type ===
+            (double ? "minecraft:generic_9x6" : "minecraft:generic_9x3") &&
+          !win.selectedItem,
+        "WINDOW_MISMATCH",
+      );
+      a.physical = win.slots
+        .slice(0, win.inventoryStart)
+        .map((x, i) =>
+          x
+            ? w.stack(
+                "minecraft:" + x.name,
+                x.count,
+                fields(x),
+                x.stackSize,
+                a.uid + ":" + i,
+                bot.version,
+              )
+            : null,
+        );
+      if (!nearby(a))
+        verified = w.scan(
+          a,
+          seq,
+          task && JSON.stringify(snap(a.physical)) === JSON.stringify(expected)
+            ? task
+            : null,
+        );
+      else w.event(a, true);
+      try {
+        if (verified && action) await action();
+        guard();
+        check(
+          !win.selectedItem && Object.is(bot.currentWindow, win),
+          "WINDOW_MISMATCH",
+        );
+      } finally {
+        if (
+          current() &&
+          Object.is(bot.currentWindow, win) &&
+          !win.selectedItem &&
+          (!action ||
+            !w.db.one(
+              "select 1 from transfer_steps s join transfers t on t.task_id=s.task_id where s.confirmed_ms is null and t.phase not in ('COMPLETED','CANCELLED')",
+            ))
+        ) {
+          win.close();
+          await delay(500);
+        }
+        if (current()) this.self.delete(a.uid);
+      }
+
+      guard();
+      return verified;
+    };
+    const resident = new Resident(w, bot, this.env, {
+      visit,
+      nearby,
+      guard,
+      current,
+      signal: connection.signal,
+      topology: (a) => {
+        const h = half(a.at);
+        return (
+          !!h &&
+          h.kind === (a.kind === "double_chest" ? "chest" : a.kind) &&
+          JSON.stringify(halves(wh, h, half)) ===
+            JSON.stringify(a.other ? [a.at, a.other] : [a.at])
+        );
+      },
+    });
+    w.resident = resident;
+    await resident.bind();
+    if (!current()) return;
     const connectedAt = w.now();
     let nextFull = 0;
     await delay(1500);
@@ -531,6 +764,11 @@ export class Observer {
         const pair = halves(wh, h, half);
         if (pair.length === 2) w.registerDouble(def.id, pair[0], pair[1]);
       }
+      if (resident.priority()) {
+        await resident.step();
+        await delay(500);
+        continue;
+      }
       const session = (this.session = nextSurvey(
         w,
         w.now() >= Math.min(nextFull, this.nextDiscovery),
@@ -550,156 +788,7 @@ export class Observer {
           guard();
           let verified = false;
           try {
-            const unavailable = (state: string) => {
-              a.ok = false;
-              w.db.run(
-                "update containers set sync_state='STALE',availability=? where id=?",
-                state,
-                a.uid,
-              );
-            };
-            const h = half(a.at);
-            const double = a.kind === "double_chest",
-              pair = h ? halves(wh, h, half) : [];
-            if (
-              !h ||
-              h.kind !== (double ? "chest" : a.kind) ||
-              pair.length !== (double ? 2 : 1) ||
-              !wh.discover.some((k) => k === h.kind) ||
-              String(pair[0]) !== String(a.at) ||
-              (double &&
-                JSON.stringify(pair[1]) !==
-                  w.db.one(
-                    "select other_half_json from containers where id=?",
-                    a.uid,
-                  ).other_half_json)
-            ) {
-              unavailable(
-                !h || (a.other && !half(a.other)) ? "UNLOADED" : "BLOCKED",
-              );
-              continue;
-            }
-            if (nearby(a)) {
-              if (!a.active) w.event(a, true);
-              continue;
-            }
-            if (a.active) {
-              w.event(a, false);
-              continue;
-            }
-            if (
-              w.now() < a.due ||
-              w.now() < a.cool ||
-              (!session && w.fresh(a)) ||
-              !g.allows([a.uid, a.id], "OPEN")
-            )
-              continue;
-            const v = new Vec3(...a.at),
-              target = v.offset(0.5, 0.5, 0.5);
-            const route = path(
-              wh,
-              coords(bot.entity.position),
-              (p) =>
-                new Vec3(...p).offset(0.5, 1.62, 0.5).distanceTo(target) < 3.6,
-              floor,
-            );
-            if (!route.length) {
-              unavailable("UNREACHABLE");
-              continue;
-            }
-            const until = w.now() + w.c.timing.movementTimeoutMs;
-            steps: for (const step of route.slice(1)) {
-              const at = new Vec3(...step).offset(0.5, 0, 0.5);
-              try {
-                while (bot.entity.position.distanceTo(at) > 0.25) {
-                  guard();
-                  if (nearby(a)) {
-                    w.event(a, true);
-                    break steps;
-                  }
-                  check(
-                    floor(step) &&
-                      w.now() < until &&
-                      bot.entity.position.distanceTo(at) < 1.35,
-                  );
-                  await bot.lookAt(at.offset(0, 1.62, 0), true);
-                  guard();
-                  bot.setControlState("forward", true);
-                  await delay(45);
-                }
-              } finally {
-                bot.clearControlStates();
-              }
-            }
-            if (a.active) continue;
-            await delay(300);
-            guard();
-            if (
-              nearby(a) ||
-              bot.currentWindow ||
-              bot.heldItem ||
-              bot.inventory.slots[45] ||
-              bot.inventory.selectedItem
-            )
-              continue;
-            const block = bot.blockAt(v);
-            if (
-              !block ||
-              block.name !== h.kind ||
-              JSON.stringify(halves(wh, half(a.at)!, half)) !==
-                JSON.stringify(pair)
-            ) {
-              unavailable("BLOCKED");
-              continue;
-            }
-            await bot.lookAt(target, true);
-            guard();
-            if (nearby(a)) {
-              w.event(a, true);
-              continue;
-            }
-            if (!bot.blockAtCursor(4)?.position.equals(v)) {
-              unavailable("UNREACHABLE");
-              continue;
-            }
-            const seq = a.dirty;
-            this.self.add(a.uid);
-            const win = await Promise.race([
-              bot.openContainer(block),
-              delay(w.c.timing.interactionTimeoutMs).then(() => {
-                throw Error("OPEN_TIMEOUT");
-              }),
-            ]);
-            guard();
-            check(
-              Object.is(bot.currentWindow, win) &&
-                win.inventoryStart === a.slots.length &&
-                win.type ===
-                  (double
-                    ? "minecraft:generic_9x6"
-                    : "minecraft:generic_9x3") &&
-                !win.selectedItem,
-              "WINDOW_MISMATCH",
-            );
-            a.physical = win.slots
-              .slice(0, win.inventoryStart)
-              .map((x, i) =>
-                x
-                  ? w.stack(
-                      "minecraft:" + x.name,
-                      x.count,
-                      fields(x),
-                      x.stackSize,
-                      a.uid + ":" + i,
-                      bot.version,
-                    )
-                  : null,
-              );
-            if (!nearby(a)) verified = w.scan(a, seq);
-            else w.event(a, true);
-            win.close();
-            await delay(500);
-            if (current()) this.self.delete(a.uid);
+            verified = await visit(a, !!session);
           } finally {
             if (current() && session?.current) session.record(a, verified);
           }
@@ -723,6 +812,23 @@ export class Observer {
           session?.finish(!finished);
           this.session = undefined;
         }
+      }
+      if (current() && g.latch === "NONE") {
+        if (session && !session.uid && finished) {
+          resident.survey(session.id);
+          if (
+            resident.eligible &&
+            w.db.one(
+              "select 1 from scan_sessions where id=? and state='PARTIAL'",
+              session.id,
+            )
+          )
+            nextFull = Math.min(
+              nextFull,
+              w.now() + Math.max(60000, w.c.timing.playerCooldownMs),
+            );
+        }
+        await resident.step();
       }
       await delay(1500);
     }
@@ -802,6 +908,7 @@ export class Observer {
   }
   close() {
     this.stopped = true;
+    this.w.resident = undefined;
     this.session?.finish(true);
     this.session = undefined;
     this.bot?.clearControlStates();

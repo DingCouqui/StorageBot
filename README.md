@@ -11,5 +11,6 @@ npm run demo
 npm start
 ```
 
-[127.0.0.1:3100](http://127.0.0.1:3100) · 默认模拟、本机只读网页。实服搬运未开放。  
-Local simulation and read-only dashboard by default. Real inventory writes are disabled.
+[127.0.0.1:3100](http://127.0.0.1:3100) · 默认模拟、本机只读网页。常驻写入限本机 26.4.1 测试服，默认关闭，尚待验证。
+
+Local simulation and a read-only dashboard are the defaults. Resident writes are limited to the local 26.4.1 test server, disabled by default and awaiting validation.

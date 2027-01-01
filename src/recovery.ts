@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { check, digest } from "./config.js";
 import type { Store } from "./store.js";
 export class Safety {
+  sessionIdentity = "";
   armed = false;
   intent = false;
   connected = false;
@@ -92,6 +93,7 @@ export class Safety {
     this.arm();
   }
   stop(latch = "NONE") {
+    this.sessionIdentity = "";
     this.armed = this.intent = false;
     this.epoch++;
     if (

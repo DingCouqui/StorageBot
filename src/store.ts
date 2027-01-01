@@ -68,6 +68,19 @@ export class Store {
         if (!c.sim) {
           const t = Date.now();
           this.run(
+            "update transfers set phase='REVIEW' where phase not in ('COMPLETED','CANCELLED') and exists(select 1 from transfer_steps st where st.task_id=transfers.task_id and st.confirmed_ms is null)",
+          );
+          this.run(
+            "update tasks set status='REVIEW',updated_ms=?,error_code=coalesce(error_code,'ACK_UNKNOWN') where id in (select task_id from transfers where phase='REVIEW')",
+            t,
+          );
+          // A restarted resident must reconcile this transfer before it can accept any new work.
+          if (c.mode === "live")
+            this.run(
+              "update tasks set status='WAITING',recovery_state='RECOVERING',error_code='RESTART',updated_ms=? where kind='TRANSFER' and status='RUNNING' and json_extract(payload_json,'$.driver')='resident-paper-2641-v1' and id in (select task_id from transfers where phase not in ('COMPLETED','CANCELLED','REVIEW'))",
+              t,
+            );
+          this.run(
             "update scan_sessions set state='CANCELLED',finished_ms=? where state='RUNNING'",
             t,
           );

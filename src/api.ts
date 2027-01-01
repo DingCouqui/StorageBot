@@ -222,6 +222,8 @@ export class App {
                 connected: g.connected,
                 position: c.sim ? c.warehouse.home : life.position,
                 armed: g.armed,
+                liveReady: adminUser && !!w.resident?.ready(),
+                liveEligible: adminUser && !!w.resident?.eligible,
                 authPolicy: c.r.authorization,
                 latch: g.latch,
                 warehouseId: meta.id,
@@ -370,6 +372,20 @@ export class App {
               const rows = s.rows(
                 "select id,kind,status,created_ms,error_code,phase,planned,taken,deposited from tasks left join transfers on task_id=id order by created_ms desc",
               );
+              if (id && adminUser) {
+                const row = rows.find((x) => x.id === id);
+                if (row?.phase) {
+                  const transfer = s.one(
+                    "select a.label as source, t.src_slot+1 as sourceSlot, b.label as destination,t.dst_slot+1 as destinationSlot, v.registry_name as item, j.recovery_state as recovery from transfers t join tasks j on j.id=t.task_id join containers a on t.src=a.id join containers b on t.dst=b.id join item_variants v on v.id=t.variant_id where t.task_id=?",
+                    id,
+                  );
+                  const steps = s.rows(
+                    "select action,count(*) as intents,count(confirmed_ms) as confirmed from transfer_steps where task_id=? group by action order by min(seq)",
+                    id,
+                  );
+                  return detail({ ...row, transfer, steps });
+                }
+              }
               return id ? detail(rows.find((x) => x.id === id)) : list(rows);
             }
             case "blockages":
@@ -529,16 +545,20 @@ export class App {
               g.stop();
             } else if (id === "arm") {
               check(
-                c.sim &&
+                (c.sim || w.resident?.ready()) &&
                   g.latch === "NONE" &&
-                  !w.bag &&
+                  (!c.sim || !w.bag) &&
                   !w.cursor &&
-                  ctx.coverage.total === ctx.coverage.verified &&
+                  (!c.sim || ctx.coverage.total === ctx.coverage.verified) &&
                   b.warehouseId === meta.id &&
                   b.configVersion === c.version,
                 "NOT_READY",
               );
-              g.arm();
+              if (c.sim) g.arm();
+              else w.resident!.arm();
+            } else if (id === "recheck" && c.mode === "live") {
+              w.recheckTransfer();
+              return enqueue("SCAN");
             } else if (id === "recheck" && c.sim) {
               if (g.latch === "REVIEW") {
                 const results = s

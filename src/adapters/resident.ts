@@ -1,0 +1,948 @@
+import { randomUUID } from "node:crypto";
+import { resolve } from "node:path";
+import type { Bot } from "mineflayer";
+import { check, digest } from "../config.js";
+import { keys, same, snap, type Box, type Move, type World } from "../world.js";
+import { capacity, type Stack } from "../items/index.js";
+import { fields } from "./mineflayer.js";
+import { confirmedPaperLeg } from "./paper-click.js";
+import { testEndpoint } from "./paper-endpoint.js";
+
+export type Visit = (
+  a: Box,
+  force: boolean,
+  action?: () => Promise<void>,
+  task?: string | null,
+  expected?: ReturnType<typeof snap>,
+) => Promise<boolean>;
+type Port = {
+  visit: Visit;
+  current: () => boolean;
+  guard: () => void;
+  nearby: (a: Box) => boolean;
+  topology: (a: Box) => boolean;
+  signal: AbortSignal;
+};
+type Payload = {
+  driver: string;
+  binding: string;
+  ruleRevision: number;
+  sourceGeneration: number;
+  destinationGeneration: number;
+  cargo: Stack;
+};
+type Baseline = {
+  src: ReturnType<typeof snap>;
+  dst: ReturnType<typeof snap>;
+  bag: null;
+  ruleRevision: number;
+};
+type Row = {
+  task_id: string;
+  src: string;
+  dst: string;
+  src_slot: number;
+  dst_slot: number;
+  planned: number;
+  taken: number;
+  deposited: number;
+  variant_id: string;
+  phase: string;
+  payload_json: string;
+  before_json: string;
+  config_version: string;
+  error_code: string | null;
+};
+const driver = "resident-paper-2641-v1";
+const equal = (a: unknown, b: unknown) =>
+  JSON.stringify(a) === JSON.stringify(b);
+const one = (x: Stack | null) => [x, ...Array(35).fill(null)];
+const pendingSQL =
+  "select t.*,j.payload_json,j.config_version,j.error_code from transfers t join tasks j on j.id=t.task_id where t.phase not in ('COMPLETED','CANCELLED')";
+export class Resident {
+  private identity = "";
+  private qualified = false;
+  private epoch = -1;
+  private verifiedCargo = "";
+  private retryAt = 0;
+  private lease?: ReturnType<typeof setInterval>;
+  constructor(
+    readonly w: World,
+    private bot: Bot,
+    private env: NodeJS.ProcessEnv,
+    private port: Port,
+  ) {
+    port.signal.addEventListener("abort", () => this.releaseTimer(), {
+      once: true,
+    });
+  }
+  get db() {
+    return this.w.db;
+  }
+  get windowOpen() {
+    return !!this.bot.currentWindow || !!this.bot.inventory.selectedItem;
+  }
+  get g() {
+    return this.w.safety;
+  }
+  get eligible() {
+    return (
+      this.w.c.mode === "live" &&
+      this.env.STORAGEBOT_ALLOW_WRITE === "true" &&
+      !!this.identity &&
+      this.port.current() &&
+      this.g.connected
+    );
+  }
+  async bind() {
+    const e = this.env;
+    if (
+      this.w.c.mode !== "live" ||
+      e.STORAGEBOT_ALLOW_WRITE !== "true" ||
+      e.MC_VERSION !== "26.1" ||
+      e.MC_AUTH !== "offline" ||
+      ["paper-test-2641", "paper-pair-2641", "paper-sort-2641"].some(
+        (name) =>
+          resolve(this.w.c.db).toLowerCase() ===
+          resolve("data/" + name + ".sqlite").toLowerCase(),
+      ) ||
+      this.w.c.warehouse.serverKey !== "paper-26.4.1-local-25565"
+    )
+      return;
+    try {
+      const endpoint = await testEndpoint();
+      if (
+        !this.port.current() ||
+        endpoint.host !== e.MC_HOST ||
+        endpoint.port !== Number(e.MC_PORT) ||
+        this.bot.version !== endpoint.version ||
+        endpoint.username !== this.bot.username ||
+        !this.bot.player?.uuid
+      )
+        return;
+      this.identity = digest([
+        driver,
+        this.w.c.binding,
+        this.w.c.version,
+        this.w.revision,
+        this.bot.player.uuid,
+      ]);
+      if (this.g.sessionIdentity !== this.identity) this.g.intent = false;
+    } catch {
+      if (this.port.current()) this.g.intent = false;
+    }
+  }
+  private row() {
+    const rows = this.db.rows(pendingSQL);
+    check(rows.length <= 1, "MULTIPLE_TRANSFERS");
+    return rows[0] as Row | undefined;
+  }
+  private stack(item: Bot["heldItem"], salt: string) {
+    return item
+      ? this.w.stack(
+          "minecraft:" + item.name,
+          item.count,
+          fields(item),
+          item.stackSize,
+          salt,
+          this.bot.version,
+        )
+      : null;
+  }
+  private inspect = (a: Box) => {
+    const win = this.bot.currentWindow;
+    check(
+      win &&
+        win.inventoryStart === a.slots.length &&
+        win.slots.length === a.slots.length + 36,
+      "WINDOW_MISMATCH",
+    );
+    return {
+      id: win.id,
+      slots: win.slots.map((x, i) => this.stack(x, a.uid + ":" + i)),
+      cursor: this.stack(win.selectedItem, "cursor"),
+    };
+  };
+  private inventory(x: Stack | null) {
+    const bot = this.bot;
+    return (
+      !bot.inventory.selectedItem &&
+      !bot.inventory.slots[45] &&
+      !bot.heldItem &&
+      same(
+        bot.inventory.slots
+          .slice(9, 45)
+          .map((s, i) => this.stack(s, "inv:" + i)),
+        one(x),
+      )
+    );
+  }
+  private openInventory(a: Box, x: Stack | null) {
+    const view = this.inspect(a);
+    check(
+      !view.cursor &&
+        same(view.slots.slice(a.slots.length), one(x)) &&
+        same(view.slots.slice(0, a.slots.length), a.slots),
+      "CARGO_MISMATCH",
+    );
+  }
+  survey(id: string) {
+    if (!this.eligible) return;
+    this.qualified = !!this.db.one(
+      "select 1 from scan_sessions where id=? and state='COMPLETE' and json_extract(coverage_json,'$.scope')='all'",
+      id,
+    );
+    if (!this.qualified) this.g.armed = false;
+    if (this.qualified && this.g.intent && !this.g.armed && this.ready())
+      this.arm();
+  }
+  private safe() {
+    this.port.guard();
+    check(
+      this.eligible &&
+        this.bot.health === 20 &&
+        this.bot.food === 20 &&
+        this.bot.player?.uuid &&
+        this.identity ===
+          digest([
+            driver,
+            this.w.c.binding,
+            this.w.c.version,
+            this.w.revision,
+            this.bot.player.uuid,
+          ]) &&
+        this.w.revision === this.db.meta.ruleRevision &&
+        this.db.meta.configVersion === this.w.c.version &&
+        !this.g.blocks.some((r) => r.scope === "GLOBAL"),
+      "NOT_READY",
+    );
+  }
+  private readyForResume() {
+    try {
+      if (
+        !this.qualified ||
+        this.bot.currentWindow ||
+        !this.eligible ||
+        this.g.latch !== "NONE"
+      )
+        return false;
+      this.safe();
+      const pending = this.row();
+      return (
+        (!pending
+          ? !this.db.one("select 1 from reservations") && this.inventory(null)
+          : pending.phase === "IN_TRANSIT" &&
+            this.verifiedCargo === pending.task_id &&
+            this.inventory(this.w.bag) &&
+            !!this.w.bag) &&
+        this.w.boxes.every(
+          (a) =>
+            a.role === "READ_ONLY" ||
+            (this.w.fresh(a) && !this.port.nearby(a) && this.port.topology(a)),
+        ) &&
+        this.w.c.warehouse.containers.every(
+          (d) =>
+            ["IGNORED", "READ_ONLY"].includes(d.role) ||
+            this.w.boxes.some((a) => a.id === d.id),
+        )
+      );
+    } catch {
+      return false;
+    }
+  }
+  ready() {
+    return !this.w.busy && this.readyForResume();
+  }
+  arm() {
+    check(this.ready(), "NOT_READY");
+    this.grant();
+  }
+  private grant() {
+    this.retryAt = 0;
+    this.g.sessionIdentity = this.identity;
+    this.g.armed = this.g.intent = true;
+    this.epoch = this.g.epoch;
+  }
+  priority() {
+    return (
+      this.eligible &&
+      this.qualified &&
+      !!this.db.one(pendingSQL) &&
+      this.g.armed &&
+      this.w.now() >= this.retryAt
+    );
+  }
+  private authorized() {
+    this.safe();
+    check(
+      this.qualified &&
+        this.g.armed &&
+        this.epoch === this.g.epoch &&
+        this.g.sessionIdentity === this.identity,
+      "REVOKED",
+    );
+  }
+  private releaseTimer() {
+    clearInterval(this.lease);
+    this.lease = undefined;
+  }
+  private renew(task: string, a: Box, b: Box) {
+    const count = a === b ? 1 : 2;
+    const renew = () => {
+      check(
+        this.db.run(
+          "update reservations set expires_ms=? where task_id=? and container_id in (?,?)",
+          this.w.now() + this.w.c.timing.reservationMs,
+          task,
+          a.uid,
+          b.uid,
+        ).changes === count,
+        "LEASE",
+      );
+    };
+    this.releaseTimer();
+    renew();
+    this.lease = setInterval(
+      () => {
+        if (
+          !this.port.current() ||
+          !this.g.connected ||
+          this.g.latch !== "NONE"
+        )
+          return this.releaseTimer();
+        try {
+          check(this.leased(task, a, b), "LEASE");
+          renew();
+        } catch {
+          this.releaseTimer();
+          this.g.armed = this.g.intent = false;
+        }
+      },
+      Math.max(
+        1,
+        Math.min(20000, Math.floor(this.w.c.timing.reservationMs / 3)),
+      ),
+    );
+    this.lease.unref();
+  }
+  private leased(task: string, a: Box, b: Box) {
+    return (
+      this.db.rows(
+        "select container_id from reservations where task_id=? and container_id in (?,?) and expires_ms>?",
+        task,
+        a.uid,
+        b.uid,
+        this.w.now(),
+      ).length === (a === b ? 1 : 2)
+    );
+  }
+  private permitted(a: Box, i: number, x: Stack, op: "WITHDRAW" | "DEPOSIT") {
+    const d = this.w.c.warehouse.containers.find((d) => d.id === a.id);
+    return (
+      !!d &&
+      d.role === a.role &&
+      d.kind === a.kind &&
+      [String(a.at), String(a.other)].includes(String(d.at)) &&
+      this.w.fresh(a) &&
+      this.port.topology(a) &&
+      !this.port.nearby(a) &&
+      this.g.allows(keys(a, i, x), op) &&
+      !this.w.held(a, i) &&
+      !this.db.one(
+        "select 1 from container_capabilities where container_id=? and operation in ('OPEN','READ',?) and state in ('UNSUPPORTED','DENIED','TEMPORARILY_BLOCKED')",
+        a.uid,
+        op,
+      )
+    );
+  }
+  private async leg(
+    task: string,
+    a: Box,
+    b: Box,
+    i: number,
+    j: number,
+    x: Stack,
+    take: boolean,
+    seq: number,
+  ) {
+    const target = take ? a : b,
+      win = this.bot.currentWindow;
+    const av = a.version,
+      bv = b.version,
+      da = a.dirty,
+      db = b.dirty;
+    const valid = () => {
+      this.authorized();
+      return (
+        !!win &&
+        this.bot.currentWindow === win &&
+        this.leased(task, a, b) &&
+        this.permitted(a, i, x, "WITHDRAW") &&
+        this.permitted(b, j, x, "DEPOSIT") &&
+        a.version === av &&
+        b.version === bv &&
+        da === a.dirty &&
+        db === b.dirty &&
+        this.bot.entity.position
+          .offset(0, 1.62, 0)
+          .distanceTo(
+            this.bot.blockAtCursor(4)?.position.offset(0.5, 0.5, 0.5) ??
+              this.bot.entity.position,
+          ) < 4.5 &&
+        String(this.bot.blockAtCursor(4)?.position.toArray()) ===
+          String(target.at)
+      );
+    };
+    check(valid(), "STALE_PLAN");
+    this.openInventory(target, take ? null : x);
+    await confirmedPaperLeg({
+      bot: this.bot,
+      w: this.w,
+      db: this.db,
+      task,
+      seq,
+      a: target,
+      take,
+      index: take ? i : j,
+      count: x.count,
+      signal: this.port.signal,
+      inspect: this.inspect,
+      valid,
+    });
+    check(valid() && !win!.selectedItem, "ACK_UNKNOWN");
+    const view = this.inspect(target);
+    check(
+      same(view.slots.slice(target.slots.length), one(take ? x : null)),
+      "CARGO_MISMATCH",
+    );
+  }
+
+  private async begin(m: Move) {
+    const { a, b, i, j, v, n, av, bv } = m,
+      w = this.w,
+      s = this.db;
+    const source = a.slots[i];
+    if (
+      !source ||
+      source.recognition !== "VANILLA" ||
+      source.effectivePolicy !== "NORMAL" ||
+      !source.movable ||
+      source.variantId !== v ||
+      source.ruleRevision !== w.revision ||
+      n <= 0 ||
+      n > source.count ||
+      capacity(source, b.slots[j]) < n
+    )
+      return;
+    const x = { ...source, count: n };
+    this.authorized();
+    check(this.inventory(null), "CARGO_MISMATCH");
+    if (
+      !this.permitted(a, i, x, "WITHDRAW") ||
+      !this.permitted(b, j, x, "DEPOSIT")
+    )
+      return;
+    if (
+      a !== b &&
+      (!(await this.port.visit(b, true, async () =>
+        this.openInventory(b, null),
+      )) ||
+        b.version !== bv)
+    )
+      return;
+    await this.port.visit(a, true, async () => {
+      this.authorized();
+      this.openInventory(a, null);
+      if (
+        a.version !== av ||
+        b.version !== bv ||
+        !this.permitted(a, i, x, "WITHDRAW") ||
+        !this.permitted(b, j, x, "DEPOSIT")
+      )
+        return;
+      const current = w.plan(a === b);
+      if (
+        !current ||
+        current.a !== a ||
+        current.b !== b ||
+        current.i !== i ||
+        current.j !== j ||
+        current.n !== n ||
+        current.v !== v
+      )
+        return;
+      const task = randomUUID(),
+        t = w.now();
+      const payload: Payload = {
+        driver,
+        binding: this.identity,
+        ruleRevision: w.revision,
+        sourceGeneration: a.generation,
+        destinationGeneration: b.generation,
+        cargo: x,
+      };
+      const before: Baseline = {
+        src: snap(a.slots),
+        dst: snap(b.slots),
+        bag: null,
+        ruleRevision: w.revision,
+      };
+      s.tx(() => {
+        check(!s.one("select 1 from reservations") && !this.row(), "LEASE");
+        for (const box of new Set([a, b]))
+          check(
+            s.one(
+              "select 1 from containers where id=? and generation=? and version=? and dirty_seq=? and retired_ms is null",
+              box.uid,
+              box.generation,
+              box.version,
+              box.dirty,
+            ),
+            "STALE_PLAN",
+          );
+        s.run(
+          "insert into tasks(id,warehouse_id,kind,priority,dedupe_key,config_version,status,payload_json,due_ms,created_ms,updated_ms) values(?,?,'TRANSFER',1,?,?,'RUNNING',?,?,?,?)",
+          task,
+          w.c.warehouse.id,
+          digest([driver, w.c.version, w.revision, a.uid, i, av, b.uid, j, bv]),
+          w.c.version,
+          JSON.stringify(payload),
+          t,
+          t,
+          t,
+        );
+        s.run(
+          "insert into transfers values(?,?,?,?,?,?,?,?,?,0,0,'PLANNED',?)",
+          task,
+          v,
+          a.uid,
+          i,
+          av,
+          b.uid,
+          j,
+          bv,
+          n,
+          JSON.stringify(before),
+        );
+        for (const uid of [...new Set([a.uid, b.uid])].sort())
+          s.run(
+            "insert into reservations values(?,?,?)",
+            uid,
+            task,
+            t + w.c.timing.reservationMs,
+          );
+      });
+      this.renew(task, a, b);
+      await this.leg(task, a, b, i, j, x, true, 0);
+    });
+  }
+  private finish(r: Row, done: boolean, box?: Box, x?: Stack) {
+    const s = this.db,
+      task = r.task_id;
+    this.releaseTimer();
+    s.tx(() => {
+      if (
+        done &&
+        box &&
+        x &&
+        box.role === "STORAGE" &&
+        !box.category &&
+        x.category
+      ) {
+        check(
+          s.run(
+            "update containers set category_id=? where id=? and category_id is null and generation=? and retired_ms is null",
+            x.category,
+            box.uid,
+            box.generation,
+          ).changes === 1,
+          "BINDING",
+        );
+      }
+      if (done)
+        check(
+          s.run(
+            "update transfers set deposited=planned,phase='COMPLETED' where task_id=? and taken=planned and deposited=0",
+            task,
+          ).changes === 1,
+          "ACCOUNTING",
+        );
+      else
+        s.run("update transfers set phase='CANCELLED' where task_id=?", task);
+      s.run(
+        "update tasks set status=?,updated_ms=?,error_code=null,recovery_state=null where id=?",
+        done ? "DONE" : "CANCELLED",
+        this.w.now(),
+        task,
+      );
+      s.run("delete from reservations where task_id=?", task);
+    });
+    if (done && box?.role === "STORAGE" && !box.category && x?.category)
+      box.category = x.category;
+    this.w.bag = null;
+    this.verifiedCargo = "";
+  }
+  // A different destination is reserved only after an independent read with the cargo still in hand.
+  private async redirect(r: Row, p: Payload, base: Baseline, a: Box, b: Box) {
+    if (a === b) return false;
+    const w = this.w,
+      x = p.cargo,
+      s = this.db,
+      task = r.task_id;
+    const zone = w.c.warehouse.rules.find((d) => d.id === x.category)?.zone;
+    const candidates = w.boxes.filter(
+      (c) =>
+        c !== a &&
+        c !== b &&
+        w.fresh(c) &&
+        !this.port.nearby(c) &&
+        (x.category
+          ? (c.role === "STORAGE" &&
+              c.zone === zone &&
+              (c.category === x.category ||
+                (!c.category && !c.slots.some(Boolean)))) ||
+            (a.role !== "OVERFLOW" &&
+              w.c.policy.useOverflow &&
+              c.role === "OVERFLOW")
+          : c.role === "EXCEPTION"),
+    );
+    const cost = (d: Box) =>
+      d.role === "OVERFLOW"
+        ? 4
+        : !d.category
+          ? 3
+          : d.slots.some((y) => y?.variantId === x.variantId)
+            ? 1
+            : 2;
+    candidates.sort((u, v) => cost(u) - cost(v) || u.id.localeCompare(v.id));
+    const slot = (c: Box) =>
+      c.slots.findIndex(
+        (d, i) =>
+          capacity(x, d) >= x.count && this.permitted(c, i, x, "DEPOSIT"),
+      );
+    const c = candidates.find((d) => slot(d) >= 0);
+    if (
+      !c ||
+      !(await this.port.visit(c, true, async () => this.openInventory(c, x)))
+    )
+      return false;
+    this.authorized();
+    const j = slot(c);
+    if (
+      j < 0 ||
+      !this.inventory(x) ||
+      (c.role === "STORAGE" && !c.category && c.slots.some(Boolean))
+    )
+      return false;
+    s.tx(() => {
+      check(
+        s.run(
+          "delete from reservations where task_id=? and container_id=?",
+          task,
+          b.uid,
+        ).changes === 1,
+        "LEASE",
+      );
+      s.run(
+        "insert into reservations values(?,?,?)",
+        c.uid,
+        task,
+        w.now() + w.c.timing.reservationMs,
+      );
+      check(
+        s.run(
+          "update transfers set dst=?,dst_slot=?,dst_version=?,before_json=? where task_id=? and dst=? and phase='IN_TRANSIT'",
+          c.uid,
+          j,
+          c.version,
+          JSON.stringify({
+            ...base,
+            previousTarget: { uid: b.uid, slot: r.dst_slot, slots: base.dst },
+            dst: snap(c.slots),
+          }),
+          task,
+          b.uid,
+        ).changes === 1,
+        "STALE_PLAN",
+      );
+      s.run(
+        "update tasks set payload_json=?,updated_ms=?,error_code=null where id=?",
+        JSON.stringify({ ...p, destinationGeneration: c.generation }),
+        w.now(),
+        task,
+      );
+    });
+    this.renew(task, a, c);
+    return true;
+  }
+  private async reconcile(r: Row) {
+    const s = this.db,
+      w = this.w,
+      task = r.task_id;
+    const p: Payload = JSON.parse(r.payload_json),
+      base: Baseline = JSON.parse(r.before_json);
+    const a = w.box(r.src),
+      b = w.box(r.dst),
+      i = r.src_slot,
+      x = p.cargo,
+      n = r.planned;
+    let j = r.dst_slot;
+    check(
+      p.driver === driver &&
+        p.binding === this.identity &&
+        p.ruleRevision === w.revision &&
+        r.config_version === w.c.version &&
+        a.generation === p.sourceGeneration &&
+        b.generation === p.destinationGeneration &&
+        x.movable &&
+        x.recognition === "VANILLA" &&
+        x.effectivePolicy === "NORMAL" &&
+        x.variantId === r.variant_id &&
+        x.count === n &&
+        x.ruleRevision === w.revision &&
+        base.src[i]?.[0] === x.variantId &&
+        Number(base.src[i]?.[1]) >= n &&
+        ["INPUT", "STORAGE", "OVERFLOW", "MIXED"].includes(a.role) &&
+        ["STORAGE", "OVERFLOW", "EXCEPTION", "MIXED"].includes(b.role),
+      "BINDING",
+    );
+    const steps = s.rows(
+      "select seq,action,confirmed_ms,after_json from transfer_steps where task_id=? order by seq",
+      task,
+    );
+    if (!steps.length) {
+      check(!r.taken && !r.deposited && this.inventory(null), "CARGO_MISMATCH");
+      this.finish(r, false);
+      return;
+    }
+    const count = Number(base.src[i]![1]),
+      taken = count === n ? 2 : n + 2;
+    check(
+      (steps.length === taken || steps.length === taken + 2) &&
+        steps.every(
+          (q, k) =>
+            q.seq === k + 1 &&
+            q.confirmed_ms != null &&
+            q.after_json &&
+            q.action === (k < taken ? "TAKE" : "PUT"),
+        ),
+      "ACK_UNKNOWN",
+    );
+    const put = steps.length === taken + 2;
+    const left = structuredClone(base.src);
+    left[i] = count === n ? null : [x.variantId, count - n];
+    const right = structuredClone(a === b ? left : base.dst);
+    check(!right[j] || right[j]?.[0] === x.variantId, "DESTINATION");
+    right[j] = [x.variantId, Number(right[j]?.[1] ?? 0) + n];
+    const cargo = put ? null : x;
+    const receipt = JSON.parse(steps[taken - 1].after_json);
+    check(
+      !receipt.cursor && equal(snap(receipt.slots), [...left, ...snap(one(x))]),
+      "ACK_UNKNOWN",
+    );
+    if (put) {
+      const final = JSON.parse(steps.at(-1)!.after_json);
+      check(
+        !final.cursor &&
+          equal(snap(final.slots), [...right, ...snap(one(null))]),
+        "ACK_UNKNOWN",
+      );
+    }
+    for (const box of new Set([a, b])) {
+      if (this.port.nearby(box)) {
+        if (!box.active) w.event(box, true);
+        this.wait(task, "PLAYER_ACTIVE");
+        return;
+      }
+      if (box.active) w.event(box, false);
+      if (w.now() < Math.max(box.due, box.cool)) {
+        this.wait(task, "COOLDOWN");
+        return;
+      }
+    }
+    if (this.bot.health < 20 || this.bot.food < 20) {
+      this.wait(task, "VITALS");
+      return;
+    }
+    this.safe();
+    if (
+      !(await this.port.visit(
+        a,
+        true,
+        async () => this.openInventory(a, cargo),
+        task,
+        put && a === b ? right : left,
+      ))
+    ) {
+      this.wait(task, "SOURCE_UNAVAILABLE");
+      return;
+    }
+    check(
+      equal(snap(a.slots), put && a === b ? right : left) &&
+        this.inventory(cargo),
+      "SOURCE_CHANGED",
+    );
+    if (!put) {
+      s.run(
+        "update transfers set taken=planned,phase='IN_TRANSIT' where task_id=?",
+        task,
+      );
+      w.bag = x;
+      this.verifiedCargo = task;
+    }
+    if (put) {
+      if (
+        a !== b &&
+        !(await this.port.visit(
+          b,
+          true,
+          async () => this.openInventory(b, null),
+          task,
+          right,
+        ))
+      ) {
+        this.wait(task, "DESTINATION_UNAVAILABLE");
+        return;
+      }
+      check(
+        equal(snap(b.slots), right) && this.inventory(null) && r.taken === n,
+        "PUT_UNKNOWN",
+      );
+      this.finish(r, true, b, x);
+      return;
+    }
+    if (!this.g.armed && this.g.intent && this.readyForResume()) this.grant();
+    if (!this.g.armed) {
+      this.wait(task, "ARM_REQUIRED");
+      return;
+    }
+    const epoch = this.g.epoch;
+    let full = false;
+    const opened = await this.port.visit(b, true, async () => {
+      this.authorized();
+      check(epoch === this.g.epoch, "REVOKED");
+      this.openInventory(b, x);
+      if (!this.permitted(a, i, x, "WITHDRAW")) {
+        this.wait(task, "SOURCE_UNAVAILABLE");
+        return;
+      }
+      if (a === b) check(equal(snap(a.slots), left), "SOURCE_CHANGED");
+      const changed = !equal(snap(b.slots), a === b ? left : base.dst);
+      if (changed) {
+        if (b.role === "STORAGE" && !b.category && b.slots.some(Boolean)) {
+          full = true;
+          return;
+        }
+        j = b.slots.findIndex(
+          (d, k) => capacity(x, d) >= n && this.permitted(b, k, x, "DEPOSIT"),
+        );
+      }
+      if (
+        j < 0 ||
+        capacity(x, b.slots[j]) < n ||
+        !this.permitted(b, j, x, "DEPOSIT")
+      ) {
+        full = true;
+        return;
+      }
+      const baseline = changed
+        ? { ...base, originalDst: base.dst, dst: snap(b.slots) }
+        : base;
+      s.tx(() => {
+        this.renew(task, a, b);
+        s.run(
+          "update tasks set status='RUNNING',error_code=null,recovery_state=null,updated_ms=? where id=?",
+          w.now(),
+          task,
+        );
+        check(
+          s.run(
+            "update transfers set dst_slot=?,dst_version=?,before_json=? where task_id=? and phase='IN_TRANSIT'",
+            j,
+            b.version,
+            JSON.stringify(baseline),
+            task,
+          ).changes === 1,
+          "STALE_PLAN",
+        );
+      });
+      await this.leg(task, a, b, i, j, x, false, taken);
+    });
+    if (!opened) this.wait(task, "DESTINATION_UNAVAILABLE");
+    else if (full && !(await this.redirect(r, p, base, a, b)))
+      this.wait(task, "NO_CAPACITY", 15000);
+  }
+
+  private wait(task: string, reason: string, ms = 3000) {
+    this.retryAt = this.w.now() + ms;
+    this.db.run(
+      "update tasks set status='WAITING',recovery_state='WAITING_RECOVERY',error_code=?,due_ms=?,updated_ms=? where id=?",
+      reason,
+      this.retryAt,
+      this.w.now(),
+      task,
+    );
+  }
+  async step() {
+    const w = this.w,
+      g = this.g;
+    if (
+      !this.eligible ||
+      w.busy ||
+      g.latch !== "NONE" ||
+      w.now() < this.retryAt
+    )
+      return;
+    const epoch = g.epoch;
+    w.busy = true;
+    try {
+      const pending = this.row();
+      if (pending) {
+        if (
+          !g.armed &&
+          !g.intent &&
+          this.verifiedCargo === pending.task_id &&
+          pending.error_code === "ARM_REQUIRED"
+        )
+          return;
+        await this.reconcile(pending);
+        return;
+      }
+      if (!g.armed && g.intent && this.readyForResume()) this.grant();
+      if (!g.armed || !this.qualified) return;
+      if (this.bot.food < 20 || this.bot.health < 20) return;
+      check(this.inventory(null), "CARGO_MISMATCH");
+      const m = w.plan() ?? (w.c.policy.autoCompact ? w.plan(true) : undefined);
+      if (m) await this.begin(m);
+    } catch (err) {
+      if (!this.port.current()) return;
+      const msg = err instanceof Error ? err.message : "";
+      const reason = /^[A-Z_]{1,48}$/.test(msg) ? msg : "TRANSFER_UNKNOWN";
+      this.releaseTimer();
+      if (
+        (g.epoch !== epoch || g.latch !== "NONE") &&
+        !this.db.one(
+          "select 1 from transfer_steps s join transfers t on s.task_id=t.task_id where s.confirmed_ms is null and t.phase not in ('COMPLETED','CANCELLED')",
+        )
+      )
+        return;
+      g.stop("REVIEW");
+      this.qualified = false;
+      const rows = this.db.rows(pendingSQL);
+      for (const row of rows) {
+        this.db.run(
+          "update tasks set status='REVIEW',error_code=?,updated_ms=? where id=?",
+          reason,
+          w.now(),
+          row.task_id,
+        );
+        this.db.run(
+          "update transfers set phase='REVIEW' where task_id=?",
+          row.task_id,
+        );
+      }
+    } finally {
+      if (this.port.current()) w.busy = false;
+    }
+  }
+}

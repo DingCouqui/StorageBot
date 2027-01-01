@@ -92,6 +92,22 @@ async function main() {
     "127.0.0.1",
   );
   await once(lock, "listening");
+  const accountLock =
+    !c.sim && !["migrate", "backup"].includes(args[0])
+      ? createServer((s) => s.destroy())
+      : null;
+  if (accountLock) {
+    const endpoint = digest([
+      e.MC_HOST?.toLowerCase(),
+      e.MC_PORT,
+      e.MC_USERNAME?.toLowerCase(),
+    ]);
+    accountLock.listen(
+      30000 + (parseInt(endpoint.slice(0, 4), 16) % 9000),
+      "127.0.0.1",
+    );
+    await once(accountLock, "listening");
+  }
   const db = new Store(c, c.db);
   if (["migrate", "backup"].includes(args[0])) {
     if (args[0] === "backup") {
@@ -207,6 +223,17 @@ async function main() {
               a === "add" ? undefined : b,
             ),
           );
+      } else if (cmd === "recheck" && c.mode === "live") {
+        world.recheckTransfer();
+        app.queue.add("SCAN");
+      } else if (
+        cmd === "arm" &&
+        !c.sim &&
+        a === w.id &&
+        b === c.version &&
+        world.resident
+      ) {
+        world.resident.arm();
       } else if (
         cmd === "arm" &&
         c.sim &&
@@ -237,6 +264,7 @@ async function main() {
     rl?.close();
     app.io.close(() => {
       db.db.close();
+      accountLock?.close();
       lock.close();
     });
   };

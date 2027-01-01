@@ -51,6 +51,48 @@ export const keys = (a: Box, i?: number, s?: Stack) => [
   a.uid + ":" + s?.variantId,
 ];
 export class World {
+  resident?: import("./adapters/resident.js").Resident;
+  recheckTransfer() {
+    const s = this.db,
+      g = this.safety;
+    check(
+      this.c.mode === "live" &&
+        !this.busy &&
+        g.latch === "REVIEW" &&
+        !this.resident?.windowOpen,
+      "NOT_READY",
+    );
+    s.tx(() => {
+      const rows = s.rows(
+        "select j.id,j.payload_json from tasks j join transfers t on t.task_id=j.id where j.kind='TRANSFER' and j.status='REVIEW' and t.phase='REVIEW' and j.config_version=?",
+        this.c.version,
+      );
+      check(
+        rows.length === 1 &&
+          JSON.parse(rows[0].payload_json).driver === "resident-paper-2641-v1",
+        "NOT_READY",
+      );
+      const id = rows[0].id;
+      check(
+        !s.one(
+          "select id from tasks where status in ('RUNNING','REVIEW') and id<>? union select id from survival_actions where state in ('INTENT','REVIEW') union select id from death_cases where phase not in ('CLOSED','VERIFIED')",
+          id,
+        ) &&
+          !s.one(
+            "select 1 from transfer_steps where task_id=? and confirmed_ms is null",
+            id,
+          ),
+        "NOT_READY",
+      );
+      s.run(
+        "update tasks set status='WAITING',updated_ms=?,recovery_state='RECOVERING' where id=?",
+        this.now(),
+        id,
+      );
+      s.run("update transfers set phase='RECOVERING' where task_id=?", id);
+      g.stop();
+    });
+  }
   boxes: Box[] = [];
   bag: Stack | null = null;
   cursor: Stack | null = null;
@@ -681,6 +723,8 @@ export class World {
       for (const [i, x] of a.slots.entries()) {
         if (
           !x?.movable ||
+          (!this.c.sim &&
+            (x.recognition !== "VANILLA" || x.effectivePolicy !== "NORMAL")) ||
           held(a, i) ||
           !this.safety.allows(keys(a, i, x), "WITHDRAW", preview?.blocked)
         )

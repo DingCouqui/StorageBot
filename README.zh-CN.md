@@ -27,7 +27,7 @@ Linux 上 Python 命令也可用 python3。verify 包含构建与五个演示。
 ## 操作
 
 - 网页右上切换语言。按中英文、注册名、短名检索库存。查看变体和位置时点物品，查看槽位时点容器详情。可用量仅含可取的已核验存储，扣掉预留。SUPPLY、输出、异常和在途货物不计入可用量。
-- 默认没有管理令牌。需要管理时，通过私有环境提供随机的 STORAGEBOT_ADMIN_TOKEN，重启后在本机网页输入。只在内存使用。命令行帮助用 `npm start -- --help --lang zh-CN`。暂停和紧急停止会撤销授权，恢复不会自动 arm。模拟盘点后可在设置页确认或输入 `arm <warehouseId> <configVersion>`。实服 arm 始终拒绝。
+- 默认没有管理令牌。需要管理时，通过私有环境提供随机的 STORAGEBOT_ADMIN_TOKEN，重启后在本机网页输入。只在内存使用。命令行帮助用 `npm start -- --help --lang zh-CN`。暂停和紧急停止会撤销授权，恢复不会自动 arm。模拟盘点后可在设置页确认或输入 `arm <warehouseId> <configVersion>`。observe 拒绝写入授权，受限的 live 路径见下文。
 - 名单页编辑 JSON，填可核验 UUID、有效期 expires（UTC 毫秒或 null）、channels、actions、modes、fixedLabels、maxUnits。保存后单独签发短期个人令牌，通过可信私密渠道交付。修改名单使旧授权失效。个人令牌不得代替管理员令牌。控制台支持 trust list、trust add <JSON> CONFIRM、trust update <id> <JSON> CONFIRM、trust disable/remove/grant <id> CONFIRM。
 - 下单时加入清单，选择固定或动态箱，预览再确认。模拟初始 OUT 已有铁锭，会等待。动态池为 OUT2、OUT3。控制台用 `order create iron_ingot 5 dynamic`、`order list`、`order show <id>`、`order cancel <id>`。模拟私聊支持“取出 铁锭 5 fixed OUT”，公共入口示例为 `!sb get "Iron Ingot" 5 dynamic`。公共请求本身可见。只有已验证身份及私密回执可用时才受理。共享箱只能确认投放，无法证明谁领取。
 - 未知物品页可复制安全字段到草稿，编辑名称、策略和分类，预览整份规则、发布或载入历史重新预览。默认未知只读。受保护材质用 policy.protectedBaseIds。模拟可信键 demo:item_id 不可迁至实服。修改规则后复核并重新授权。配置热更新只支持模拟中的非结构变更。
@@ -75,3 +75,13 @@ Linux 上 Python 命令也可用 python3。verify 包含构建与五个演示。
 通过 ViaProxy 连接本机测试服后，运行 `npm run test:paper:sort` 可在待命点只读复查 5 个木桶。需要原有的私有配置 `config/local.sort.yaml` 和数据库 `data/paper-sort-2641.sqlite`。请保持机器人背包和双手为空，其他角色离开木桶周围 5 格，同一账号只运行一个进程。
 
 测试结束时，输入桶与溢出桶为空，石料桶有 1,673 个圆石，异常桶有 4 个燧石。动态绑定为 logs 的木材桶前 3 格依次有橡木原木 7、白桦原木 3、云杉原木 6。若现场未变，输出应为 `next null`。保留原库和分类绑定。此命令只做盘点，不重复搬运。
+
+### P0 常驻搬运（开发中，尚未联机验证）
+
+仅限本机 Paper 26.4.1 测试存档。常驻进程只接受已核对的本机 ViaProxy 前端 127.0.0.1:25568、26.1 协议、项目指定的离线测试身份和 serverKey `paper-26.4.1-local-25565`。保留测试服目录和代理设置，参见 `src/adapters/paper-endpoint.ts`。请勿与专项脚本或同账号客户端同时运行。
+
+1. 先核对 `config/local.yaml` 的边界、通道、角色、分类和储存区。指定专用 `STORAGEBOT_DB=data/resident-2641.sqlite`。这份库需要长期保留，不要复用专项库、通过换库清除故障或把同一仓库交给多个进程。
+2. 只有明确允许测试服写入时才同时设置 `STORAGEBOT_MODE=live` 和 `STORAGEBOT_ALLOW_WRITE=true`。启动后仍须在本次连接完成全仓盘点，确认生命、饥饿均为 20，主背包、快捷栏、副手与游标为空，或已核实唯一在途货物。在设置页核对仓库和配置版本后授权，也可在交互终端输入 `arm <warehouseId> <configVersion>`。
+3. 授权持续生效，执行器每次处理一组普通原版物品，使用主背包首格。支持分类、动态空箱、溢出和归位，按 autoCompact 开关补堆。玩家优先。没有安全目标时保留在途物品并等待，不再取货。饥饿或生命不足时需先恢复，真实自动进食仍待实现。
+4. `pause` 或 `stop` 撤权。`resume` 仅恢复调度。默认同进程短线重连需重新完成盘点、身份与实物核对。MANUAL 策略或重启进程均须重新授权。常驻实服暂不跨进程恢复 PERSISTENT 写入许可。
+5. 任务详情显示容器、从 1 开始的格号、点击意图数和确认数。ARM_REQUIRED 表示已核验在途且等待授权。NO_CAPACITY 表示等待兼容空间。REVIEW 时先保留现场，核对源、目标、背包与游标。管理员可选择复核或输入 `recheck` 请求只读核对。只接受孤立且没有未确认点击的搬运任务，复核本身不会授权。未确认点击、未知游标或数量不符时禁止重放、强制完成或删除流水。

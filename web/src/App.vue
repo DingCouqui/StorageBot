@@ -718,9 +718,33 @@ const headers = {
               {{ u("cancelSurvey") }}
             </button>
           </section>
+          <p v-if="status.mode === 'live' && status.canScan" role="status">
+            {{
+              u(
+                !status.liveEligible
+                  ? "liveLocked"
+                  : status.armed
+                    ? "liveArmed"
+                    : status.liveReady
+                      ? "liveReady"
+                      : "liveWaiting",
+              )
+            }}
+          </p>
           <section class="bar">
             <button
-              v-for="k in status.mode === 'sim'
+              v-if="
+                status.mode === 'live' &&
+                status.canScan &&
+                status.latch === 'REVIEW'
+              "
+              @click="action('control/recheck')"
+            >
+              {{ t("recovery.recheck") }}
+            </button>
+            <button
+              v-for="k in status.mode === 'sim' ||
+              (status.liveReady && !status.armed)
                 ? ['pause', 'resume', 'stop', 'arm']
                 : ['pause', 'resume', 'stop']"
               :class="{ danger: k === 'stop' }"
