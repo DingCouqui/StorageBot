@@ -1,3 +1,4 @@
+import { DeathRecovery } from "./death.js";
 import { Topology } from "./topology.js";
 import mineflayer, { type Bot } from "mineflayer";
 import { Vec3 } from "vec3";
@@ -85,8 +86,10 @@ export async function exact(
   n: number,
   take: boolean,
   signal: AbortSignal,
+  restock = false,
 ) {
-  const bag = mapped(cap, transport),
+  check(!restock || (take && transport === 0));
+  const bag = restock ? mapped(cap, 8, true) : mapped(cap, transport),
     src = take ? containerSlot : bag,
     dst = take ? bag : containerSlot;
   check(
@@ -102,7 +105,7 @@ export async function exact(
       initial.id > 0 &&
       !initial.cursor &&
       x?.movable &&
-      (!take || !y) &&
+      (!take || !y || restock) &&
       Number.isSafeInteger(n) &&
       n > 0 &&
       n <= x.count &&
@@ -326,6 +329,17 @@ export class Observer {
     let fatal = false,
       spawned = false;
     const current = () => !this.stopped && gen === this.generation;
+    const death = new DeathRecovery(w, this.life, bot, current, () =>
+      this.safe(bot),
+    );
+    let run = 0;
+    const runLoop = () => {
+      const token = ++run,
+        live = () => current() && token === run && !death.active;
+      this.loop(bot, live).catch(() => {
+        if (live()) stop();
+      });
+    };
     const stop = () => {
       bot.clearControlStates();
       if (current()) {
@@ -341,6 +355,7 @@ export class Observer {
     });
     bot.on("end", () => {
       if (!current()) return;
+      if (death.active) death.fail("DISCONNECTED");
       this.generation++;
       this.bot = undefined;
       w.manual = undefined;
@@ -350,6 +365,12 @@ export class Observer {
       this.session?.finish(true);
       this.session = undefined;
       g.disconnect();
+      if (
+        w.db.run(
+          "update survival_actions set state='REVIEW' where state='INTENT'",
+        ).changes
+      )
+        g.stop("REVIEW");
       if (
         w.db.one(
           "select 1 from transfer_steps s join transfers t on s.task_id=t.task_id where s.confirmed_ms is null and t.phase not in ('COMPLETED','CANCELLED')",
@@ -383,7 +404,28 @@ export class Observer {
         setTimeout(() => this.start(), 1000).unref();
       }
     });
-    bot.on("death", stop);
+    bot.on("death", () => {
+      if (!current()) return;
+      const grant = w.resident?.deathGrant() ?? "",
+        resume = !!w.resident?.resumeDeath;
+      run++;
+      bot.clearControlStates();
+      w.manual = undefined;
+      w.resident = undefined;
+      w.busy = false;
+      this.self.clear();
+      this.session?.finish(true);
+      this.session = undefined;
+      death
+        .recover(grant, resume)
+        .then((ok) => {
+          if (ok && current()) {
+            this.nextDiscovery = w.now();
+            runLoop();
+          }
+        })
+        .catch(stop);
+    });
     bot.on("forcedMove", () => {
       if (!current() || !spawned || !(g.armed || g.intent)) return;
       bot.clearControlStates();
@@ -402,8 +444,17 @@ export class Observer {
       if (current() && spawned) {
         this.life.position = this.position = coords(bot.entity.position);
         this.life.oxygen = bot.oxygenLevel;
-        this.life.danger = bot.oxygenLevel < 20 || bot.health <= 12;
-        if (!this.safe(bot)) stop();
+        this.life.danger =
+          bot.oxygenLevel < 20 ||
+          bot.health <= 12 ||
+          ["lava", "fire", "soul_fire"].includes(
+            bot.blockAt(bot.entity.position)?.name ?? "",
+          );
+        if (this.life.danger) this.life.hurt = w.now();
+        if (!death.active) {
+          death.sample();
+          if (!this.safe(bot)) stop();
+        }
       }
     });
     bot.on("chestLidMove", (b, n) => {
@@ -462,15 +513,14 @@ export class Observer {
     });
     bot.on("spawn", () => {
       if (!current()) return;
+      if (death.spawn()) return;
       if (spawned) {
         stop();
         return;
       }
       spawned = true;
       g.connected = true;
-      this.loop(bot, current).catch(() => {
-        if (current()) stop();
-      });
+      runLoop();
     });
   }
   safe(b: Bot) {
@@ -497,7 +547,7 @@ export class Observer {
       w.manual.expires > w.now() &&
       !g.armed &&
       !g.intent;
-    const guard = () => {
+    const guard = (food = false) => {
       if (
         !current() ||
         (g.latch !== "NONE" && !manualRead()) ||
@@ -510,8 +560,12 @@ export class Observer {
           (g.latch === "NONE" || manualRead()) &&
           bot.health > 12 &&
           !this.life.danger &&
-          bot.food > 6 &&
-          w.now() - this.life.hurt >= 10000,
+          (bot.food > 6 || food) &&
+          Number.isInteger(bot.food) &&
+          bot.food >= 0 &&
+          bot.food <= 20 &&
+          bot.health <= 20 &&
+          w.now() - this.life.hurt >= (w.c.s?.health.stableMs ?? 10000),
         "OUT_OF_BOUNDS",
       );
     };
@@ -719,6 +773,9 @@ export class Observer {
           current() &&
           Object.is(bot.currentWindow, win) &&
           !win.selectedItem &&
+          !w.db.one(
+            "select 1 from survival_actions where state in ('INTENT','REVIEW') and json_extract(before_json,'$.pending') is not null",
+          ) &&
           (manualRead() ||
             !action ||
             !w.db.one(
@@ -735,6 +792,7 @@ export class Observer {
       return verified;
     };
     const resident = new Resident(w, bot, this.env, {
+      life: this.life,
       visit,
       cost: (a) =>
         navigation.route(new Vec3(...a.at).offset(0.5, 0.5, 0.5)).length ||
@@ -775,8 +833,23 @@ export class Observer {
         !this.vitalsAt ||
         bot.health <= 12 ||
         this.life.danger ||
+        !Number.isInteger(bot.food) ||
+        bot.food < 0 ||
+        bot.food > 20 ||
+        bot.health > 20 ||
+        w.now() - this.life.hurt < (w.c.s?.health.stableMs ?? 10000)
+      ) {
+        await delay(500);
+        continue;
+      }
+      if (resident.needsFood) await resident.step();
+      if (bot.food <= 6 && !this.life.reserve && w.c.s)
+        this.life.block = "FOOD_REQUIRED";
+      if (
+        !current() ||
+        g.latch !== "NONE" ||
         bot.food <= 6 ||
-        w.now() - this.life.hurt < 10000
+        (resident.needsFood && (this.life.reserve || w.bag))
       ) {
         await delay(500);
         continue;
@@ -901,79 +974,6 @@ export class Observer {
         await resident.step();
       }
       await delay(1500);
-    }
-  }
-  async consumeOne(signal: AbortSignal) {
-    const b = this.bot,
-      w = this.w,
-      g = w.safety,
-      epoch = g.epoch;
-    const valid = () =>
-      !!b &&
-      this.safe(b) &&
-      w.c.mode === "live" &&
-      this.env.STORAGEBOT_ALLOW_WRITE === "true" &&
-      writeVersions.includes(b.version) &&
-      g.armed &&
-      epoch === g.epoch &&
-      g.latch === "NONE" &&
-      w.busy &&
-      !signal.aborted &&
-      !b.currentWindow &&
-      !b.inventory.selectedItem &&
-      !b.blockAtCursor(5) &&
-      !this.life.danger;
-    check(
-      b &&
-        valid() &&
-        b.food < 20 &&
-        this.life.valid(this.life.reserve, this.life.origin),
-    );
-    const before = b.food,
-      slot = b.quickBarSlot,
-      count = this.life.reserve.count;
-    check(
-      w.db.one(
-        "select id from survival_actions where state='INTENT' and kind='EAT' and variant_id=?",
-        this.life.reserve.variantId,
-      ),
-    );
-    b.clearControlStates();
-    b.setQuickBarSlot(8);
-    try {
-      const held = b.heldItem;
-      check(
-        held &&
-          held.count === count &&
-          valid() &&
-          w.stack(
-            "minecraft:" + held.name,
-            held.count,
-            fields(held),
-            held.stackSize,
-            "",
-            b.version,
-          ).variantId === this.life.reserve.variantId,
-      );
-      await Promise.race([
-        b.consume(),
-        delay(this.life.profile.hunger.confirmationMs, undefined, {
-          signal,
-        }).then(() => {
-          throw Error("ACK_UNKNOWN");
-        }),
-      ]);
-      check(
-        valid() &&
-          b.food > before &&
-          (b.inventory.slots[44]?.count ?? 0) === count - 1,
-        "ACK_UNKNOWN",
-      );
-    } finally {
-      if (epoch === g.epoch) {
-        b.deactivateItem();
-        if (valid()) b.setQuickBarSlot(slot);
-      }
     }
   }
   close() {

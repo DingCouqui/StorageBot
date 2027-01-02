@@ -1,9 +1,19 @@
+import { setTimeout as delay } from "node:timers/promises";
+import type { Survival } from "../survival/index.js";
 import { Delivery, type Shipment } from "./delivery.js";
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import type { Bot } from "mineflayer";
 import { check, digest } from "../config.js";
-import { keys, same, snap, type Box, type Move, type World } from "../world.js";
+import {
+  keys,
+  same,
+  snap,
+  stock,
+  type Box,
+  type Move,
+  type World,
+} from "../world.js";
 import { capacity, type Stack } from "../items/index.js";
 import { fields } from "./mineflayer.js";
 import { confirmedPaperLeg } from "./paper-click.js";
@@ -17,10 +27,11 @@ export type Visit = (
   expected?: ReturnType<typeof snap>,
 ) => Promise<boolean>;
 type Port = {
+  life: Survival;
   cost: (a: Box) => number;
   visit: Visit;
   current: () => boolean;
-  guard: () => void;
+  guard: (food?: boolean) => void;
   nearby: (a: Box) => boolean;
   topology: (a: Box) => boolean;
   signal: AbortSignal;
@@ -33,6 +44,7 @@ type Payload = {
   sourceGeneration: number;
   destinationGeneration: number;
   cargo: Stack;
+  reserve?: Stack | null;
 };
 type Baseline = {
   src: ReturnType<typeof snap>;
@@ -59,7 +71,11 @@ type Row = {
 const driver = "resident-paper-2641-v1";
 const equal = (a: unknown, b: unknown) =>
   JSON.stringify(a) === JSON.stringify(b);
-const one = (x: Stack | null) => [x, ...Array(35).fill(null)];
+const one = (x: Stack | null, reserve: Stack | null = null) => [
+  x,
+  ...Array(34).fill(null),
+  reserve,
+];
 const pendingSQL =
   "select t.*,j.payload_json,j.config_version,j.error_code from transfers t join tasks j on j.id=t.task_id where t.phase not in ('COMPLETED','CANCELLED')";
 export class Resident {
@@ -186,7 +202,7 @@ export class Resident {
       cursor: this.stack(win.selectedItem, "cursor"),
     };
   };
-  private inventory(x: Stack | null) {
+  private inventory(x: Stack | null, reserve = this.life.reserve) {
     const bot = this.bot;
     return (
       !bot.inventory.selectedItem &&
@@ -196,15 +212,15 @@ export class Resident {
         bot.inventory.slots
           .slice(9, 45)
           .map((s, i) => this.stack(s, "inv:" + i)),
-        one(x),
+        one(x, reserve),
       )
     );
   }
-  private openInventory(a: Box, x: Stack | null) {
+  private openInventory(a: Box, x: Stack | null, reserve = this.life.reserve) {
     const view = this.inspect(a);
     check(
       !view.cursor &&
-        same(view.slots.slice(a.slots.length), one(x)) &&
+        same(view.slots.slice(a.slots.length), one(x, reserve)) &&
         same(view.slots.slice(0, a.slots.length), a.slots),
       "CARGO_MISMATCH",
     );
@@ -241,12 +257,12 @@ export class Resident {
     if (this.qualified && this.g.intent && !this.g.armed && this.ready())
       this.arm();
   }
-  private safe() {
-    this.port.guard();
+  private safe(food = false) {
+    this.port.guard(food && !!this.w.c.s);
     check(
       this.eligible &&
-        this.bot.health === 20 &&
-        this.bot.food === 20 &&
+        ((food && !!this.w.c.s) ||
+          (this.bot.health >= 18 && this.bot.food === 20)) &&
         this.bot.player?.uuid &&
         this.identity ===
           digest([
@@ -266,12 +282,15 @@ export class Resident {
     try {
       if (
         !this.qualified ||
+        this.db.one(
+          "select 1 from survival_actions where state in ('INTENT','REVIEW') union select 1 from death_cases where phase not in ('CLOSED','VERIFIED')",
+        ) ||
         this.bot.currentWindow ||
         !this.eligible ||
         this.g.latch !== "NONE"
       )
         return false;
-      this.safe();
+      this.safe(true);
       const pending = this.row();
       return (
         (!pending
@@ -298,15 +317,38 @@ export class Resident {
   ready() {
     return !this.w.busy && this.readyForResume();
   }
-  arm() {
+  resumeDeath = false;
+  arm(resumeDeath = false) {
     check(this.ready(), "NOT_READY");
+    this.resumeDeath =
+      resumeDeath && !!this.w.c.s?.death.resumeAfterVerifiedDeath;
     this.grant();
   }
   private grant() {
     this.retryAt = 0;
     this.g.sessionIdentity = this.identity;
+    this.foodEpoch = -1;
     this.g.armed = this.g.intent = true;
     this.epoch = this.g.epoch;
+  }
+  deathGrant() {
+    return this.eligible &&
+      this.qualified &&
+      this.g.armed &&
+      this.g.latch === "NONE" &&
+      this.epoch === this.g.epoch &&
+      this.g.sessionIdentity === this.identity &&
+      !this.g.blocks.some((r) => r.scope === "GLOBAL")
+      ? this.identity
+      : "";
+  }
+  get needsFood() {
+    return (
+      !!this.w.c.s &&
+      this.qualified &&
+      (this.g.armed || this.foodEpoch === this.g.epoch) &&
+      this.bot.food < 20
+    );
   }
   priority() {
     return (
@@ -474,7 +516,10 @@ export class Resident {
     check(valid() && !win!.selectedItem, "ACK_UNKNOWN");
     const view = this.inspect(target);
     check(
-      same(view.slots.slice(target.slots.length), one(take ? x : null)),
+      same(
+        view.slots.slice(target.slots.length),
+        one(take ? x : null, this.life.reserve),
+      ),
       "CARGO_MISMATCH",
     );
   }
@@ -551,6 +596,7 @@ export class Resident {
         sourceGeneration: a.generation,
         destinationGeneration: b.generation,
         cargo: x,
+        reserve: this.life.reserve,
       };
       const before: Baseline = {
         src: snap(a.slots),
@@ -967,7 +1013,8 @@ export class Resident {
     const cargo = put ? null : x;
     const receipt = JSON.parse(steps[taken - 1].after_json);
     check(
-      !receipt.cursor && equal(snap(receipt.slots), [...left, ...snap(one(x))]),
+      !receipt.cursor &&
+        equal(snap(receipt.slots), [...left, ...snap(one(x, p.reserve))]),
       "ACK_UNKNOWN",
     );
     if (put) {
@@ -976,7 +1023,7 @@ export class Resident {
         !final.cursor &&
           equal(snap(final.slots), [
             ...(returned ? base.src : right),
-            ...snap(one(null)),
+            ...snap(one(null, this.life.reserve)),
           ]),
         "ACK_UNKNOWN",
       );
@@ -993,11 +1040,11 @@ export class Resident {
         return;
       }
     }
-    if (this.bot.health < 20 || this.bot.food < 20) {
+    if (this.bot.health < 18 || (this.bot.food < 20 && !w.c.s)) {
       this.wait(task, "VITALS");
       return;
     }
-    this.safe();
+    this.safe(true);
     if (
       !(await this.port.visit(
         a,
@@ -1039,6 +1086,10 @@ export class Resident {
       });
       w.bag = x;
       this.verifiedCargo = task;
+      if (this.bot.food < 20) {
+        this.wait(task, "VITALS", 500);
+        return;
+      }
     }
     if (put) {
       if (
@@ -1139,6 +1190,403 @@ export class Resident {
       task,
     );
   }
+  private get life() {
+    return this.port.life;
+  }
+  private pollFood = 0;
+  private lastSupplyCheck = -1;
+  private filling = false;
+  private foodEpoch = -1;
+  private foodIdentity = "";
+  authorizeFood() {
+    check(
+      this.ready() &&
+        this.w.c.s &&
+        !this.g.armed &&
+        !this.g.intent &&
+        !this.row() &&
+        this.life.food < 20 &&
+        this.life.status.phase === "VERIFIED",
+      "NOT_READY",
+    );
+    this.foodEpoch = this.g.epoch;
+    this.foodIdentity = this.identity;
+  }
+  private foodAccess() {
+    this.safe(true);
+    check(
+      this.qualified &&
+        this.w.busy &&
+        ((this.g.armed &&
+          this.epoch === this.g.epoch &&
+          this.g.sessionIdentity === this.identity) ||
+          (this.foodEpoch === this.g.epoch &&
+            this.foodIdentity === this.identity &&
+            !this.g.armed)),
+      "REVOKED",
+    );
+  }
+  private async eat(cargo: Stack | null) {
+    const life = this.life,
+      b = this.bot,
+      w = this.w,
+      x = life.reserve,
+      id = randomUUID(),
+      old = b.quickBarSlot;
+    this.foodAccess();
+    check(
+      life.valid(x, life.origin) &&
+        this.inventory(cargo) &&
+        !this.windowOpen &&
+        Number.isInteger(old) &&
+        old >= 0 &&
+        old < 8,
+      "RESERVE_CHANGED",
+    );
+    b.clearControlStates();
+    await b.look(b.entity.yaw, Math.PI / 2, true);
+    this.foodAccess();
+    if (b.food === 20 || b.blockAtCursor(5) || b.entityAtCursor(5)) {
+      life.block = "EAT_OBSTRUCTED";
+      return;
+    }
+    const before = b.food;
+    check(
+      !this.windowOpen && this.inventory(cargo) && b.quickBarSlot === old,
+      "RESERVE_CHANGED",
+    );
+    this.db.run(
+      "insert into survival_actions values(?,?,?,'EAT',null,?,1,null,?,'INTENT',?,null)",
+      id,
+      w.c.warehouse.id,
+      life.epoch,
+      x.variantId,
+      w.now(),
+      JSON.stringify({
+        food: before,
+        reserve: x,
+        origin: life.origin,
+        selected: old,
+        cargo: snap([cargo]),
+      }),
+    );
+    const next = x.count === 1 ? null : { ...x, count: x.count - 1 };
+    const epoch = this.g.epoch;
+    let changed = false,
+      health = false;
+    const onSlot = (slot: number) => {
+      if (slot === 44 && (b.inventory.slots[44]?.count ?? 0) !== x.count)
+        changed = true;
+    };
+    const onHealth = () => {
+      if (b.food > before) health = true;
+    };
+    b.inventory.on("updateSlot", onSlot);
+    b.on("health", onHealth);
+    try {
+      b.setQuickBarSlot(8);
+      check(same([this.stack(b.heldItem, "food")], [x]), "RESERVE_CHANGED");
+      b.activateItem();
+      const end = w.now() + life.profile.hunger.confirmationMs;
+      do {
+        await delay(50, undefined, { signal: this.port.signal });
+        this.foodAccess();
+        check(
+          !this.windowOpen &&
+            b.quickBarSlot === 8 &&
+            b.food >= before &&
+            w.now() <= end,
+          "EAT_UNKNOWN",
+        );
+        if (changed)
+          check(
+            same([this.stack(b.inventory.slots[44], "food")], [next]),
+            "EAT_UNKNOWN",
+          );
+      } while (!changed || !health);
+    } finally {
+      b.inventory.off("updateSlot", onSlot);
+      b.off("health", onHealth);
+      if (this.port.current()) {
+        b.deactivateItem();
+        if (this.g.epoch === epoch) b.setQuickBarSlot(old);
+      }
+    }
+    await delay(100);
+    this.foodAccess();
+    check(
+      !this.windowOpen &&
+        b.quickBarSlot === old &&
+        b.food > before &&
+        this.inventory(cargo, next),
+      "EAT_UNKNOWN",
+    );
+    life.reserve = next;
+    if (!next) life.origin = "";
+    life.confirm(id, 1);
+    life.block = "";
+  }
+  private supplyPlan(only?: Box, own?: string, skip = new Set<string>()) {
+    const w = this.w,
+      l = this.life,
+      p = l.profile.supply;
+    const free = (a: Box) =>
+      w.fresh(a) &&
+      this.port.topology(a) &&
+      !this.port.nearby(a) &&
+      !this.db.one(
+        "select 1 from reservations where container_id=? and task_id<>?",
+        a.uid,
+        own ?? "",
+      ) &&
+      this.g.allows(keys(a), "OPEN");
+    for (const origin of ["SUPPLY", "WAREHOUSE"]) {
+      const ordinary = origin === "WAREHOUSE";
+      if (
+        (ordinary && !p.warehouse.enabled) ||
+        (l.reserve && origin !== l.origin)
+      )
+        continue;
+      const boxes = (
+        ordinary
+          ? w.boxes.filter(stock)
+          : p.sources.flatMap((label) =>
+              w.boxes.filter(
+                (a) =>
+                  a.id === label &&
+                  a.role === "READ_ONLY" &&
+                  this.db.one(
+                    "select 1 from supply_sources where container_id=?",
+                    a.uid,
+                  ),
+              ),
+            )
+      ).filter(free);
+      for (const food of ordinary ? p.warehouse.allowedFoods : p.foods) {
+        const slots = boxes.flatMap((a) =>
+          a.slots.flatMap((x, i) =>
+            l.valid(x, origin) &&
+            x.baseId === food &&
+            x.effectivePolicy === "NORMAL" &&
+            (!l.reserve || x.variantId === l.reserve.variantId) &&
+            l.eligible(a, i, x)
+              ? [{ a, i, x }]
+              : [],
+          ),
+        );
+        for (const { a, i, x } of slots) {
+          if (skip.has(a.uid) || (only && a !== only)) continue;
+          const available = slots.reduce(
+            (n, y) => n + (y.x.variantId === x.variantId ? y.x.count : 0),
+            0,
+          );
+          const minimum = ordinary ? p.warehouse.minRemainingPerFood : 0;
+          const n = Math.min(
+            available - minimum,
+            x.count,
+            Math.min(p.targetReserve, x.maxStack) - (l.reserve?.count ?? 0),
+          );
+          if (n > 0) return { a, i, x, n, origin, available, minimum, food };
+        }
+      }
+    }
+  }
+  private async replenish(a: Box) {
+    const w = this.w,
+      life = this.life,
+      db = this.db,
+      b = this.bot,
+      task = randomUUID();
+    let expected: ReturnType<typeof snap> = [],
+      next: Stack | null = null,
+      origin = "",
+      n = 0;
+    await this.port.visit(a, true, async () => {
+      this.foodAccess();
+      this.openInventory(a, null);
+      const plan = this.supplyPlan(a);
+      if (!plan || b.quickBarSlot === 8 || b.inventory.slots[45]) return;
+      const { i, x, available, minimum, food } = plan;
+      n = plan.n;
+      origin = plan.origin;
+      next = { ...x, count: (life.reserve?.count ?? 0) + n };
+      expected = snap(a.slots);
+      expected[i] = x.count === n ? null : [x.variantId, x.count - n];
+      const t = w.now(),
+        version = a.version,
+        dirty = a.dirty,
+        win = b.currentWindow;
+      db.tx(() => {
+        check(!this.row() && !db.one("select 1 from reservations"), "LEASE");
+        db.run(
+          "insert into tasks(id,warehouse_id,kind,priority,dedupe_key,config_version,status,payload_json,due_ms,created_ms,updated_ms) values(?,?,'RESTOCK',1,'RESTOCK',?,'RUNNING','{}',?,?,?)",
+          task,
+          w.c.warehouse.id,
+          w.c.version,
+          t,
+          t,
+          t,
+        );
+        db.run(
+          "insert into reservations values(?,?,?)",
+          a.uid,
+          task,
+          t + w.c.timing.reservationMs,
+        );
+        db.run(
+          "insert into survival_actions values(?,?,?,'RESTOCK',?,?,?,null,?,'INTENT',?,null)",
+          task,
+          w.c.warehouse.id,
+          life.epoch,
+          origin === "SUPPLY" ? a.uid : null,
+          x.variantId,
+          n,
+          t,
+          JSON.stringify({
+            sourceKind: origin,
+            containerId: a.uid,
+            generation: a.generation,
+            slot: i,
+            taskId: task,
+            version,
+            available,
+            minimum,
+            food,
+            old: life.reserve,
+            source: snap(a.slots),
+            expected,
+          }),
+        );
+      });
+      const valid = () => {
+        this.foodAccess();
+        const now = this.supplyPlan(a, task);
+        return (
+          String(b.blockAtCursor(4)?.position.toArray()) === String(a.at) &&
+          !!win &&
+          b.currentWindow === win &&
+          dirty === a.dirty &&
+          version === a.version &&
+          now?.i === i &&
+          now.x === x &&
+          now.n >= n &&
+          !!db.one(
+            "select 1 from reservations where task_id=? and expires_ms>?",
+            task,
+            w.now(),
+          )
+        );
+      };
+      await confirmedPaperLeg({
+        bot: b,
+        w,
+        db,
+        task,
+        seq: 0,
+        a,
+        take: true,
+        restock: true,
+        index: i,
+        count: n,
+        signal: this.port.signal,
+        inspect: this.inspect,
+        valid,
+      });
+    });
+    if (!n) return false;
+    this.foodAccess();
+    check(
+      await this.port.visit(
+        a,
+        true,
+        async () => this.openInventory(a, null, next),
+        task,
+        expected,
+      ),
+      "RESTOCK_UNKNOWN",
+    );
+    this.foodAccess();
+    check(
+      equal(snap(a.slots), expected) && this.inventory(null, next) && !!next,
+      "RESTOCK_UNKNOWN",
+    );
+    db.tx(() => {
+      life.reserve = next;
+      life.origin = origin;
+      life.confirm(task, n);
+      db.run(
+        "update tasks set status='DONE',updated_ms=? where id=?",
+        w.now(),
+        task,
+      );
+      db.run("delete from reservations where task_id=?", task);
+    });
+    life.block = "";
+    return true;
+  }
+  private async feed(pending?: Row) {
+    const l = this.life,
+      w = this.w,
+      p = w.c.s;
+    if (
+      !p ||
+      !this.qualified ||
+      (!this.g.armed && this.foodEpoch !== this.g.epoch)
+    )
+      return false;
+    if (this.bot.food === 20 && !this.g.armed) {
+      this.foodEpoch = -1;
+      return false;
+    }
+    const hungry = this.bot.food < 20;
+    if (w.boxes.some((a) => (a.changed ?? 0) > this.lastSupplyCheck))
+      this.pollFood = 0;
+    if (
+      pending &&
+      (!hungry ||
+        !w.bag ||
+        pending.phase !== "IN_TRANSIT" ||
+        this.verifiedCargo !== pending.task_id)
+    )
+      return false;
+    if (!hungry && (w.now() < this.pollFood || this.bot.health < 18))
+      return false;
+    this.foodAccess();
+    check(!this.windowOpen && this.inventory(w.bag), "CARGO_MISMATCH");
+    if (l.reserve && !l.valid(l.reserve, l.origin)) {
+      l.block = "FOOD_POLICY";
+      return hungry;
+    }
+    if (hungry && l.reserve && p.hunger.autoEat) {
+      await this.eat(w.bag);
+      if (this.bot.food === 20) this.foodEpoch = -1;
+      return true;
+    }
+    const count = l.reserve?.count ?? 0;
+    if (count < p.supply.reserveBelow) this.filling = true;
+    if (count >= p.supply.targetReserve) this.filling = false;
+    if (
+      !pending &&
+      this.filling &&
+      p.supply.autoResupply &&
+      w.now() >= this.pollFood &&
+      this.bot.food > 6
+    ) {
+      const skip = new Set<string>();
+      for (let i = 0; i < w.boxes.length; i++) {
+        const a = this.supplyPlan(undefined, undefined, skip)?.a;
+        if (!a) break;
+        skip.add(a.uid);
+        if (await this.replenish(a)) return true;
+        this.foodAccess();
+      }
+      this.lastSupplyCheck = w.now();
+      this.pollFood = w.now() + p.supply.pollMs;
+    }
+    l.block = hungry ? "FOOD_REQUIRED" : this.filling ? "SUPPLY_LOW" : "";
+    return hungry;
+  }
+
   async step() {
     const w = this.w,
       g = this.g;
@@ -1153,6 +1601,7 @@ export class Resident {
     w.busy = true;
     try {
       const pending = this.row();
+      if (await this.feed(pending)) return;
       this.shipment = pending
         ? JSON.parse(pending.payload_json).shipment
         : undefined;
@@ -1169,7 +1618,7 @@ export class Resident {
       }
       if (!g.armed && g.intent && this.readyForResume()) this.grant();
       if (!g.armed || !this.qualified) return;
-      if (this.bot.food < 20 || this.bot.health < 20) return;
+      if (this.bot.food < 20 || this.bot.health < 18) return;
       check(this.inventory(null), "CARGO_MISMATCH");
       const order = this.delivery.next();
       this.shipment = order?.shipment;
@@ -1185,11 +1634,24 @@ export class Resident {
       this.releaseTimer();
       if (
         (g.epoch !== epoch || g.latch !== "NONE") &&
+        !this.db.one("select 1 from survival_actions where state='INTENT'") &&
         !this.db.one(
           "select 1 from transfer_steps s join transfers t on s.task_id=t.task_id where s.confirmed_ms is null and t.phase not in ('COMPLETED','CANCELLED')",
         )
       )
         return;
+      if (
+        this.db.run(
+          "update survival_actions set state='REVIEW' where state='INTENT'",
+        ).changes
+      ) {
+        this.life.block = "SURVIVAL_REVIEW";
+        this.db.run(
+          "update tasks set status='REVIEW',error_code=?,updated_ms=? where kind='RESTOCK' and status='RUNNING'",
+          reason,
+          w.now(),
+        );
+      }
       g.stop("REVIEW");
       this.qualified = false;
       const rows = this.db.rows(pendingSQL);

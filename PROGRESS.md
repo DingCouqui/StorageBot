@@ -1,5 +1,12 @@
 # StorageBot
 
+## P2 · 常驻进食、补给与死亡恢复
+
+- 已先推送 P1 c037266 并核对远端 master。按用户要求暂缓测试、演示和实服操作。仅执行 npm run build（TypeScript 和 Vite），构建通过。
+- src/adapters/resident.ts、paper-click.ts、mineflayer.ts 和 src/survival/index.ts 接入独立的快捷栏食物槽、逐件确认、专箱优先、可选普通库存最低留存、RESTOCK 预留与重开复核。无确认不重试。
+- src/adapters/death.ts 逐次留存现场，撤权后按配置单次重生和可选固定 /home，复读位置与背包。src/api.ts、web/src/App.vue、locales 和双语手册增加状态与授权说明。config/survival.local.example.yaml 不影响当前运行配置。
+- 仍待在 26.4.1 验证回包、玩家干预、断线与自然发生的死亡。缺粮且饥饿条不高于 6 时只允许原地使用已核验储备。死亡时未结搬运、换槽、证据不足与未确认生存动作保留人工复核，尚无自动销账或续搬。不得主动制造死亡。
+
 ## P1 · 同层绕障、容器换代与实服取货
 
 - 按用户要求先推送 P0 第二轮 7c51e74 并核对远端 master。本轮只执行 npm run build 构建，不跑测试、演示或联机，不改实际仓库配置。

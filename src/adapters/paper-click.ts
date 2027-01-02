@@ -15,6 +15,7 @@ export async function confirmedPaperLeg(options: {
   a: Box;
   take: boolean;
   returning?: boolean;
+  restock?: boolean;
   index: number;
   count: number;
   signal: AbortSignal;
@@ -27,11 +28,28 @@ export async function confirmedPaperLeg(options: {
   const win = bot.currentWindow,
     cap = a.slots.length;
   check(win && win.inventoryStart === cap && valid(), "WINDOW_MISMATCH");
+  const bag = cap + (options.restock ? 35 : 0);
   const port: ClickPort = {
     current: () => inspect(a),
     valid,
     intent(slot, button, expected, cursor) {
-      check(valid() && (slot === index || slot === cap), "REVOKED");
+      check(valid() && (slot === index || slot === bag), "REVOKED");
+      if (options.restock) {
+        check(
+          db.run(
+            "update survival_actions set before_json=json_set(before_json,'$.pending',json(?)) where id=? and state='INTENT' and json_extract(before_json,'$.pending') is null",
+            JSON.stringify({
+              seq: ++seq,
+              slot,
+              button,
+              expected: snap(expected),
+              cursor,
+            }),
+            task,
+          ).changes === 1,
+        );
+        return;
+      }
       db.run(
         "insert into transfer_steps values(?,?,?,?,null,?,null)",
         task,
@@ -60,7 +78,7 @@ export async function confirmedPaperLeg(options: {
     },
     async clickWindow(slot, mouseButton, mode) {
       check(
-        valid() && (slot === index || slot === cap) && mode === 0,
+        valid() && (slot === index || slot === bag) && mode === 0,
         "REVOKED",
       );
       // Request an authoritative full container resync on the actual in-window click.
@@ -77,6 +95,16 @@ export async function confirmedPaperLeg(options: {
     },
     confirm() {
       check(valid(), "REVOKED");
+      if (options.restock) {
+        check(
+          db.run(
+            "update survival_actions set before_json=json_remove(json_set(before_json,'$.receipt',json_extract(before_json,'$.pending')),'$.pending') where id=? and state='INTENT' and json_extract(before_json,'$.pending.seq')=?",
+            task,
+            seq,
+          ).changes === 1,
+        );
+        return;
+      }
       check(
         db.run(
           "update transfer_steps set confirmed_ms=?,after_json=? where task_id=? and seq=? and confirmed_ms is null",
@@ -88,11 +116,12 @@ export async function confirmedPaperLeg(options: {
       );
     },
   };
-  db.run(
-    "update transfers set phase=? where task_id=?",
-    take ? "WITHDRAWING" : "DEPOSITING",
-    task,
-  );
+  if (!options.restock)
+    db.run(
+      "update transfers set phase=? where task_id=?",
+      take ? "WITHDRAWING" : "DEPOSITING",
+      task,
+    );
   await exact(
     port,
     cap,
@@ -101,6 +130,7 @@ export async function confirmedPaperLeg(options: {
     count,
     take,
     AbortSignal.any([signal, AbortSignal.timeout(8000)]),
+    options.restock,
   );
 
   return seq;

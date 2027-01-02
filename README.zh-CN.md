@@ -31,7 +31,7 @@ Linux 上 Python 命令也可用 python3。verify 包含构建与五个演示。
 - 名单页编辑 JSON，填可核验 UUID、有效期 expires（UTC 毫秒或 null）、channels、actions、modes、fixedLabels、maxUnits。保存后单独签发短期个人令牌，通过可信私密渠道交付。修改名单使旧授权失效。个人令牌不得代替管理员令牌。控制台支持 trust list、trust add <JSON> CONFIRM、trust update <id> <JSON> CONFIRM、trust disable/remove/grant <id> CONFIRM。
 - 下单时加入清单，选择固定或动态箱，预览再确认。模拟初始 OUT 已有铁锭，会等待。动态池为 OUT2、OUT3。控制台用 `order create iron_ingot 5 dynamic`、`order list`、`order show <id>`、`order cancel <id>`。模拟私聊支持“取出 铁锭 5 fixed OUT”，公共入口示例为 `!sb get "Iron Ingot" 5 dynamic`。公共请求本身可见。只有已验证身份及私密回执可用时才受理。共享箱只能确认投放，无法证明谁领取。
 - 未知物品页可复制安全字段到草稿，编辑名称、策略和分类，预览整份规则、发布或载入历史重新预览。默认未知只读。受保护材质用 policy.protectedBaseIds。模拟可信键 demo:item_id 不可迁至实服。修改规则后复核并重新授权。配置热更新只支持模拟中的非结构变更。
-- 饥饿条低于 20 安排进食。专箱优先。普通仓库需 supply.autoResupply 与 supply.warehouse.enabled 双开，独立 allowedFoods，按每种原版物品保留 minRemainingPerFood，默认 64，预留槽不参与取用。模拟生存面板显示来源、消费、储备。真实死亡、进食和返回不启用。
+- 饥饿条低于 20 安排进食。专箱优先。普通仓库需 supply.autoResupply 与 supply.warehouse.enabled 双开，独立 allowedFoods，按每种原版物品保留 minRemainingPerFood，默认 64，预留槽不参与取用。生存面板显示来源、消费、储备。常驻模式按下文单独授权。
 
 ## 备份、恢复、升级
 
@@ -44,7 +44,7 @@ Linux 上 Python 命令也可用 python3。verify 包含构建与五个演示。
 
 仅在服规明确允许、账号专用、仓库参数齐全时考虑 observe。分别创建 config/local.yaml、config/orders.local.yaml、config/survival.local.yaml。不要沿用 demo 或 simulation。设置独立数据库、STORAGEBOT_CONFIG、MC_HOST、MC_PORT、MC_USERNAME、MC_VERSION、MC_AUTH 和受限的 MC_PROFILES_DIR。Microsoft 设备授权仅本机交互。未验证的离线身份不接收聊天请求。STORAGEBOT_ALLOW_WRITE 保持 false。
 
-常驻只读程序接受 1.20.4 和 26.1。连接本机 26.4.1 测试服时，用 `STORAGEBOT_MODE=observe` 和 `MC_VERSION=26.1` 连接 ViaProxy 前端。使用独立的 `config/local.yaml`、真实坐标和专用数据库。不要复用专项测试的库或同时登录同一账号。此常驻流程尚待验证。机器人会在允许区域行走、开箱，默认不搬运。固定 /home 仅模拟，禁止主动制造死亡。
+常驻只读程序接受 1.20.4 和 26.1。连接本机 26.4.1 测试服时，用 `STORAGEBOT_MODE=observe` 和 `MC_VERSION=26.1` 连接 ViaProxy 前端。使用独立的 `config/local.yaml`、真实坐标和专用数据库。不要复用专项测试的库或同时登录同一账号。此常驻流程尚待验证。机器人会在允许区域行走、开箱，默认不搬运。观察模式禁用 /home，禁止主动制造死亡。
 
 管理员可在设置页发起、查看和取消全仓盘点，在容器列表复查单箱。未登记的箱桶以只读角色出现，双箱以主坐标显示。取消不会删除已有库存，常规轮询仍会继续。部分完成时展开未核验容器和缺失区块查看原因。整理预览根据最近快照计算，按从 1 开始的格号显示，最多列出 100 步，达到计算时限会提示截断。预览不会授权或执行搬运。
 
@@ -82,7 +82,7 @@ Linux 上 Python 命令也可用 python3。verify 包含构建与五个演示。
 
 1. 先核对 `config/local.yaml` 的边界、通道、角色、分类和储存区。指定专用 `STORAGEBOT_DB=data/resident-2641.sqlite`。这份库需要长期保留，不要复用专项库、通过换库清除故障或把同一仓库交给多个进程。
 2. 只有明确允许测试服写入时才同时设置 `STORAGEBOT_MODE=live` 和 `STORAGEBOT_ALLOW_WRITE=true`。启动后仍须在本次连接完成全仓盘点，确认生命、饥饿均为 20，主背包、快捷栏、副手与游标为空，或已核实唯一在途货物。在设置页核对仓库和配置版本后授权，也可在交互终端输入 `arm <warehouseId> <configVersion>`。
-3. 授权持续生效，执行器每次处理一组普通原版物品，使用主背包首格。支持分类、动态空箱、溢出和归位，按 autoCompact 开关补堆。玩家优先。目标被占用后先改选兼容槽或备用箱。无兼容位置时，只有源箱仍与取出后完全一致、原槽能容纳货物且允许存回，才退回原位。确认后任务按 FAILED / RETURNED 结束。无法核实则保留在途责任，不再取货。饥饿或生命不足时需先恢复，真实自动进食仍待实现。
+3. 授权持续生效，执行器每次处理一组普通原版物品，使用主背包首格。支持分类、动态空箱、溢出和归位，按 autoCompact 开关补堆。玩家优先。目标被占用后先改选兼容槽或备用箱。无兼容位置时，只有源箱仍与取出后完全一致、原槽能容纳货物且允许存回，才退回原位。确认后任务按 FAILED / RETURNED 结束。无法核实则保留在途责任，不再取货。饥饿或生命不足时需先恢复，自动进食需单独配置。
 4. `pause` 或 `stop` 撤权。`resume` 仅恢复调度。默认同进程短线重连需重新完成盘点、身份与实物核对。MANUAL 在断线后需要重新授权。默认 SESSION_RECOVERY 在重启后也需要重新授权。
 5. 任务详情显示容器、从 1 开始的格号、点击意图数和确认数。ARM_REQUIRED 表示已核验在途且等待授权。REVIEW 时先保留现场，核对源、目标、背包与游标。管理员可选择复核或输入 `recheck` 请求只读核对。只接受孤立且没有未确认点击的搬运任务，复核本身不会授权。未确认点击、未知游标或数量不符时禁止重放、强制完成或删除流水。
 
@@ -99,3 +99,13 @@ Linux 上 Python 命令也可用 python3。verify 包含构建与五个演示。
 - 在首次建立取货仓库前，在私有 `config/local.yaml` 中将专用箱声明为 `OUTPUT`，再参考 `config/orders.local.example.yaml` 编写 `config/orders.local.yaml`。固定与动态标签分开，按实际箱名填写，未用的池填空数组。示例不包含坐标，也不自动启用。配置变化会改变版本，原库版本不匹配时会拒绝启动。保留原库并先核清所有未结任务。
 - 本机 26.4.1 仅在完成上文 live 授权后执行取货。Web 使用管理员或可信玩家个人授权，购物车预览后提交。控制台示例为 `order create cobblestone 5 dynamic` 或 `order create cobblestone 5 fixed PICKUP_FIXED`，再用 `order show <订单ID>` 查询输出箱和已投放数量。使用 `order cancel <订单ID>` 请求取消。在途物品先核对，已经投放的物品不会自动取回。
 - 固定箱被占则等待。动态箱从已核验空箱中按可达路径长度与标签选择。订单独占输出箱，按堆叠上限分批投放。提前拿走或放入异物会触发 REVIEW，禁止按差额补发。DELIVERED 表示已投放，不能证明谁领取。冷却结束后须两次独立验空且相隔至少 emptyCooldownMs 才释放。离线身份无法证明聊天来源，公共聊天与私聊入口保持关闭。
+
+## P2 常驻生存管理（待联机验证）
+
+仅适用于上文的本机 26.4.1 常驻写入环境。参照 [示例](config/survival.local.example.yaml) 创建 config/survival.local.yaml，核对 serverKey、warehouseId 和仓内落点。示例未指定食物来源。把已登记的 READ_ONLY 容器标签按优先级填入 supply.sources。如需普通仓补给，单独核对双开关、白名单和留存量。配置变更后重启、全扫并重新授权。观察模式只监测。
+
+首次启动请清空背包、副手和快捷栏，选中空的第 1 格。第 9 格只接受可核对的历史储备或补给任务装入的原版食物。低于 8 件开始补至 32 件。来源不同不混堆。饥饿条低于 20 时暂停新搬运，停步朝上进食，保持上方无遮挡。每次确认减少一件且饥饿条上升。已有核实的在途物品时只用现有储备。饥饿条不高于 6 时不走动补给。请先由操作方安全处理缺粮或遮挡。
+
+死亡立即撤权。仅先前已授权且 death.autoRespawn 开启时允许请求一次重生。仅在服规明确许可时开启 death.home.enabled 并核对允许维度、落点与半径。只在本次重生后仓外发送一次固定 /home。默认核验通过仍须全扫后重新授权。若开启 death.resumeAfterVerifiedDeath，在网页授权时还会单独询问是否允许同连接核验通过后复工。仅进食授权限已核验、无在途且未满饱食度时使用。
+
+在生存管理查看事故阶段。死亡时有未结搬运、窗口未关、缺少同步、物品换槽或数量不符都会停在 REVIEW。暂停并备份数据库，核对任务、订单、源箱、目标箱、游标、装备、副手与第 9 格。保留未确认物品记录和预留，不要重发点击、清库或用重复取货补差。不要主动制造死亡。

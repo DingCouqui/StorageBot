@@ -9,11 +9,11 @@ const { locale, t, te } = useI18n();
 const cn = computed(() => locale.value === "zh-CN");
 const u = (k) => t("ui." + k);
 const label = (k) =>
-  ["state", "status", "recovery", "custom"]
+  ["state", "status", "recovery", "custom", "survival"]
     .map((x) => x + "." + k)
     .find((teKey) => te(teKey))
     ? t(
-        ["state", "status", "recovery", "custom"]
+        ["state", "status", "recovery", "custom", "survival"]
           .map((x) => x + "." + k)
           .find((x) => te(x)),
       )
@@ -257,6 +257,8 @@ async function action(path, b = {}, method = "POST") {
       !confirm(u("confirm") + " · " + path + " · " + status.value.warehouseId)
     )
       return;
+    if (path === "control/arm" && status.value.resumeDeathOption)
+      b.resumeAfterVerifiedDeath = confirm(t("survival.resumeDeath"));
     const r = (await api(path, b, method)).data;
     if (path.endsWith("preview") || b.dryRun) preview.value = r;
     else {
@@ -550,6 +552,10 @@ const headers = {
           <p>
             {{ label(life.block) }} {{ label(life.phase) }}
             {{ date(life.observedAt) }}
+          </p>
+          <p v-if="life.last">
+            {{ t("survival.resupply") }} · {{ label(life.last.source) }} ×
+            {{ life.last.qty }} · {{ date(life.last.at) }}
           </p>
           <button @click="action('survival/recheck', { epoch: life.epoch })">
             {{ t("recovery.recheck") }}</button><button

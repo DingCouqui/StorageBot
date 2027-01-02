@@ -34,15 +34,16 @@ export class Survival {
   homeCalls = 0;
   foodOnly = false;
   constructor(public w: World) {
+    if (!w.c.s) this.block = "SURVIVAL_NOT_CONFIGURED";
     this.epoch = this.w.db.one("select max(epoch) n from death_cases").n ?? 0;
     const last = w.db.one(
       "select after_json from survival_actions where state='CONFIRMED' order by rowid desc",
     );
-    if (last && w.c.sim) {
+    if (last && w.c.s) {
       const data = JSON.parse(last.after_json);
       this.origin = data.origin;
       this.reserve = data.reserve;
-      this.food = data.food;
+      if (w.c.sim) this.food = data.food;
     }
   }
   get profile() {

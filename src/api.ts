@@ -28,6 +28,7 @@ export class App {
   io: Server;
   queue: Queue;
   running = false;
+  private lastLife = "";
   private liveRevision = -1;
   private orderRevision = -1;
   notify = () => {};
@@ -114,7 +115,26 @@ export class App {
           if (event.code === "REVIEW")
             socket.emit("order:blocked", { id: event.order_id });
         }
-        if (owner === "admin")
+        if (owner === "admin") {
+          if (
+            this.life.status.phase &&
+            socket.data.deathPhase !==
+              this.life.epoch + ":" + this.life.status.phase
+          ) {
+            socket.data.deathPhase =
+              this.life.epoch + ":" + this.life.status.phase;
+            socket.emit("death:changed", {
+              epoch: this.life.epoch,
+              phase: this.life.status.phase,
+            });
+          }
+          const low =
+            !!c.s && (this.life.reserve?.count ?? 0) < c.s.supply.reserveBelow;
+          if (low && !socket.data.low)
+            socket.emit("supply:low", {
+              reserve: this.life.reserve?.count ?? 0,
+            });
+          socket.data.low = low;
           for (const key of [
             "health:changed",
             "survival:updated",
@@ -123,6 +143,7 @@ export class App {
             "customItems:changed",
           ])
             socket.emit(key, { revision: meta.revision });
+        }
       }
     };
     let configDraft = "";
@@ -176,7 +197,12 @@ export class App {
             ]).size,
             verified: w.boxes.filter((a) => w.fresh(a)).length,
           },
-          health: g.health,
+          health:
+            !c.sim &&
+            g.latch === "NONE" &&
+            (life.danger || life.food <= 6 || life.block === "FOOD_REQUIRED")
+              ? "RESTRICTED"
+              : g.health,
         };
       const send = (data: unknown, status = 200) =>
         res.status(status).json({ ...ctx, data });
@@ -252,6 +278,10 @@ export class App {
                 armed: g.armed,
                 orderWeb: !!c.o?.channels.WEB,
                 liveReady: adminUser && !!w.resident?.ready(),
+                resumeDeathOption:
+                  adminUser &&
+                  c.mode === "live" &&
+                  !!c.s?.death.resumeAfterVerifiedDeath,
                 liveEligible: adminUser && !!w.resident?.eligible,
                 authPolicy: c.r.authorization,
                 latch: g.latch,
@@ -590,8 +620,13 @@ export class App {
           if (root === "control") {
             if (id === "pause" || id === "stop") {
               w.manual = undefined;
-              if (g.latch !== "REVIEW")
-                g.stop(id === "pause" ? "PAUSE" : "STOP");
+              g.stop(
+                g.latch === "REVIEW"
+                  ? "REVIEW"
+                  : id === "pause"
+                    ? "PAUSE"
+                    : "STOP",
+              );
 
               life.foodOnly = false;
             } else if (id === "resume") {
@@ -609,7 +644,7 @@ export class App {
                 "NOT_READY",
               );
               if (c.sim) g.arm();
-              else w.resident!.arm();
+              else w.resident!.arm(b.resumeAfterVerifiedDeath === true);
             } else if (id === "settle" && c.mode === "live") {
               check(
                 b.confirm === true &&
@@ -790,7 +825,10 @@ export class App {
             return enqueue("PROBE", { uid: a.uid, id, epoch: r.epoch });
           }
           if (root === "survival") {
-            check(c.sim && b.epoch === life.epoch, "STALE_PLAN");
+            check(
+              (c.sim || c.mode === "live") && b.epoch === life.epoch,
+              "STALE_PLAN",
+            );
             if (id === "recheck") return enqueue("RESCAN");
             check(
               id === "authorize-food" &&
@@ -801,7 +839,10 @@ export class App {
                 g.latch === "NONE",
               "NOT_READY",
             );
-            life.foodOnly = true;
+            if (!c.sim) {
+              check(w.resident, "NOT_READY");
+              w.resident.authorizeFood();
+            } else life.foodOnly = true;
             return { foodOnly: true };
           }
           if (root === "custom-items") {
@@ -976,6 +1017,11 @@ export class App {
         orders = w.db.one(
           "select coalesce(max(id),0) as n from order_events",
         ).n;
+      const signature = JSON.stringify(this.life.status);
+      if (signature !== this.lastLife) {
+        this.lastLife = signature;
+        this.liveRevision = -1;
+      }
       if (revision !== this.liveRevision || orders !== this.orderRevision) {
         this.liveRevision = revision;
         this.orderRevision = orders;

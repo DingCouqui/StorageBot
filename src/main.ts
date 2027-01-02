@@ -270,7 +270,7 @@ async function main() {
         g.arm();
       else if (["pause", "stop"].includes(cmd)) {
         world.manual = undefined;
-        if (g.latch !== "REVIEW") g.stop(cmd.toUpperCase());
+        g.stop(g.latch === "REVIEW" ? "REVIEW" : cmd.toUpperCase());
       } else if (cmd === "resume" && ["PAUSE", "STOP"].includes(g.latch))
         g.stop();
       else console.log(l.help);
