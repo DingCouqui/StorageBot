@@ -142,3 +142,9 @@ M6 · README.zh-CN.md、README.en-US.md、.github/workflows/verify.yml、tools/b
 - A11 子项。取出 IN 第 4 格的 6 个云杉原木并确认在途后，在放入之前安排第二个客户端进入。检测到附近玩家时暂停，期间仅有 2 次已确认取货点击。玩家把 3 个白桦原木放进 FREE 第 2 格后离开。冷却 30 秒后复查源桶、背包与目标桶，按容量重新选择第 3 格，更新在途任务并放入。重开核对 7、3、6，未重复取出。此处为受控时点，未测试同一点击发出至回包间的并发修改。
 - 石料仍满时无后续计划。独立角色从 ROCK 第 27 格取走 64 个圆石并保留。下一轮规划将 OVER 的 9 个圆石放入该格，ROCK 共 1,673，OVER 与 IN 清空。未覆盖 A07 的溢出区也满或运输区已满。
 - 5 笔 COMPLETED，20/20 点击获整窗确认，零预留，SQLite integrity_check ok，foreign_key_check 无异常。npm run test:paper:sort 独立重登复查 5 桶与空运输区，next null。python tools/check_contract.py、npm run verify（40 项测试及 5 组演示）、npm run demo 均通过。以上为本机离线认证的有限实服验证。
+
+## M2 / M6 · A07、A08 玩家占用时的选箱
+
+- src/world.ts 让规划和预览等待高优先级目标复核，避免用旧的满箱快照决定分配空箱或转入溢出。同级已核验半堆与其他分类仍可工作。
+- tests/integration/warehouse.test.ts 新增两例。修复前玩家开箱后错误选择 O1，修复后先处理木材，冷却结束并复核后仅补 4 个铁锭。另一例校验同级半堆和预览。
+- 在项目根目录执行 python tools/check_contract.py、npm ci --prefer-offline --no-audit、npm run verify、npm run demo 均通过。沙箱限制回环连接，允许本机连接后完整验证通过。44 项测试（10 + 29 + 5）、构建及五组演示通过。主场景 5 次搬运，剩余计划和在途均为 0。本轮未连服，玩家并发改箱仍待联机复测。

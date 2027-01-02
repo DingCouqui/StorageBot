@@ -832,6 +832,7 @@ export class World {
         if (a.role === "STORAGE" && !a.category && zone && a.zone === zone)
           continue;
         const choices: { b: Box; j: number; p: number; n: number }[] = [];
+        let pendingPriority = Infinity;
         for (const b of boxes) {
           if (preview && performance.now() >= preview.deadline) return;
           if (merge ? b !== a : b === a) continue;
@@ -846,7 +847,7 @@ export class World {
             )
               priority = 4;
             else if (b.role !== "STORAGE" || b.zone !== zone) continue;
-            else if (!b.category && !b.slots.some(Boolean)) priority = 3;
+            else if (!b.category) priority = 3;
             else if (b.category !== x.category) continue;
           }
           if (
@@ -858,6 +859,13 @@ export class World {
           )
             continue;
           if (this.coolPair(a, b, x)) continue;
+          // An outdated full box may now have room. Only defer lower tiers,
+          // leaving equally preferred verified destinations available.
+          if (!valid(b)) {
+            pendingPriority = Math.min(pendingPriority, priority);
+            continue;
+          }
+          if (priority === 3 && b.slots.some(Boolean)) continue;
           for (const [j, d] of b.slots.entries()) {
             if (d && held(b, j)) continue;
             if (
@@ -884,7 +892,7 @@ export class World {
         const best = choices.sort(
           (l, r) => l.p - r.p || l.b.id.localeCompare(r.b.id) || l.j - r.j,
         )[0];
-        if (best && valid(best.b))
+        if (best && best.p <= pendingPriority && valid(best.b))
           return {
             a,
             i,
