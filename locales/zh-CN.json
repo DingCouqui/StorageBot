@@ -264,6 +264,7 @@
     "DELIVERED": "已投放",
     "FAILED": "失败",
     "PARTIAL": "部分完成",
+    "CANCELLING": "正在取消，等待在途核对",
     "CANCELLED": "已取消",
     "REVIEW": "待人工核验",
     "TRANSFER": "搬运",

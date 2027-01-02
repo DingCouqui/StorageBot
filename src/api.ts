@@ -28,6 +28,8 @@ export class App {
   io: Server;
   queue: Queue;
   running = false;
+  private liveRevision = -1;
+  private orderRevision = -1;
   notify = () => {};
   constructor(
     public w: World,
@@ -69,6 +71,9 @@ export class App {
     }));
     io.use((socket, next) => {
       socket.data.owner = ownerOf(String(socket.handshake.auth.token ?? ""));
+      socket.data.lastOrderEvent = s.one(
+        "select coalesce(max(id),0) as n from order_events",
+      ).n;
       next();
     });
     this.notify = () => {
@@ -85,7 +90,30 @@ export class App {
           socket.disconnect();
           continue;
         }
+        if (owner !== "admin") {
+          try {
+            o.player(owner, "WEB", "QUERY");
+          } catch {
+            socket.disconnect();
+            continue;
+          }
+        }
         socket.emit("order:updated", { revision: meta.revision });
+        for (const event of s.rows(
+          "select e.id,e.order_id,e.code,c.label from order_events e join orders r on r.id=e.order_id left join output_claims a on a.order_id=r.id left join containers c on c.id=a.container_id where e.id>? and (? or r.owner_key=?) order by e.id",
+          socket.data.lastOrderEvent,
+          +(owner === "admin"),
+          owner,
+        )) {
+          socket.data.lastOrderEvent = event.id;
+          if (event.code === "DELIVERED" && event.label)
+            socket.emit("order:ready", {
+              id: event.order_id,
+              box: event.label,
+            });
+          if (event.code === "REVIEW")
+            socket.emit("order:blocked", { id: event.order_id });
+        }
         if (owner === "admin")
           for (const key of [
             "health:changed",
@@ -222,6 +250,7 @@ export class App {
                 connected: g.connected,
                 position: c.sim ? c.warehouse.home : life.position,
                 armed: g.armed,
+                orderWeb: !!c.o?.channels.WEB,
                 liveReady: adminUser && !!w.resident?.ready(),
                 liveEligible: adminUser && !!w.resident?.eligible,
                 authPolicy: c.r.authorization,
@@ -443,7 +472,14 @@ export class App {
             case "delivery-points": {
               const p = o.player(owner, "WEB", "QUERY");
               return send({
-                modes: p?.rights.modes ?? ["FIXED", "DYNAMIC"],
+                modes: (p?.rights.modes ?? ["FIXED", "DYNAMIC"]).filter(
+                  (mode) =>
+                    mode === "FIXED"
+                      ? o.cfg.fixedLabels.some(
+                          (l) => !p || p.rights.fixedLabels.includes(l),
+                        )
+                      : o.cfg.dynamicPool.length > 0,
+                ),
                 fixedLabels: o.cfg.fixedLabels.filter(
                   (l) => !p || p.rights.fixedLabels.includes(l),
                 ),
@@ -935,7 +971,19 @@ export class App {
   async tick() {
     const w = this.w,
       g = w.safety;
-    if (this.running || !w.c.sim || g.latch !== "NONE") return;
+    if (!w.c.sim) {
+      const revision = w.db.meta.revision,
+        orders = w.db.one(
+          "select coalesce(max(id),0) as n from order_events",
+        ).n;
+      if (revision !== this.liveRevision || orders !== this.orderRevision) {
+        this.liveRevision = revision;
+        this.orderRevision = orders;
+        this.notify();
+      }
+      return;
+    }
+    if (this.running || g.latch !== "NONE") return;
     this.running = true;
     try {
       const old = w.db.meta.revision,

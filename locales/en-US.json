@@ -264,6 +264,7 @@
     "DELIVERED": "Deposited",
     "FAILED": "Failed",
     "PARTIAL": "Partial",
+    "CANCELLING": "Cancelling, checking cargo",
     "CANCELLED": "Cancelled",
     "REVIEW": "Review",
     "TRANSFER": "Transfer",

@@ -178,7 +178,24 @@ async function main() {
           console.table(db.rows("select id,status,version from orders"));
         else if (a === "show") {
           const { id, status, version } = o.get(b);
-          console.log({ id, status, version });
+          const target = db.one(
+            "select c.label from output_claims a join containers c on c.id=a.container_id where order_id=? order by a.acquired_ms desc limit 1",
+            id,
+          )?.label;
+          console.log({ id, status, version, target });
+          console.table(
+            db.rows(
+              "select v.registry_name as item,l.requested,l.delivered,l.requested-l.delivered as remaining from order_lines l join item_variants v on v.id=l.variant_id where l.order_id=?",
+              id,
+            ),
+          );
+          if (target && status === "DELIVERED")
+            console.log(
+              words[lang === "zh-CN" ? 0 : 1].orders.ready.replace(
+                "{box}",
+                target,
+              ),
+            );
         } else if (a === "cancel") o.cancel(b, "admin", o.get(b).version);
         else
           console.log(

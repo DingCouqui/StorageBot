@@ -1,3 +1,4 @@
+import { Delivery, type Shipment } from "./delivery.js";
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import type { Bot } from "mineflayer";
@@ -16,6 +17,7 @@ export type Visit = (
   expected?: ReturnType<typeof snap>,
 ) => Promise<boolean>;
 type Port = {
+  cost: (a: Box) => number;
   visit: Visit;
   current: () => boolean;
   guard: () => void;
@@ -24,6 +26,7 @@ type Port = {
   signal: AbortSignal;
 };
 type Payload = {
+  shipment?: Shipment;
   driver: string;
   binding: string;
   ruleRevision: number;
@@ -60,6 +63,11 @@ const one = (x: Stack | null) => [x, ...Array(35).fill(null)];
 const pendingSQL =
   "select t.*,j.payload_json,j.config_version,j.error_code from transfers t join tasks j on j.id=t.task_id where t.phase not in ('COMPLETED','CANCELLED')";
 export class Resident {
+  private delivery: Delivery;
+  private shipment?: Shipment;
+  cost(a: Box) {
+    return this.port.cost(a);
+  }
   private identity = "";
   private qualified = false;
   private epoch = -1;
@@ -72,6 +80,7 @@ export class Resident {
     private env: NodeJS.ProcessEnv,
     private port: Port,
   ) {
+    this.delivery = new Delivery(w);
     port.signal.addEventListener("abort", () => this.releaseTimer(), {
       once: true,
     });
@@ -383,7 +392,8 @@ export class Resident {
       this.port.topology(a) &&
       !this.port.nearby(a) &&
       this.g.allows(keys(a, i, x), op) &&
-      !this.w.held(a, i) &&
+      (!this.w.held(a, i) ||
+        (!!this.shipment && ["STORAGE", "MIXED"].includes(a.role))) &&
       !this.db.one(
         "select 1 from container_capabilities where container_id=? and operation in ('OPEN','READ',?) and state in ('UNSUPPORTED','DENIED','TEMPORARILY_BLOCKED')",
         a.uid,
@@ -411,6 +421,18 @@ export class Resident {
     const valid = () => {
       this.authorized();
       return (
+        (!this.shipment ||
+          (this.delivery.matches(
+            this.shipment,
+            task,
+            a,
+            b,
+            i,
+            j,
+            x.variantId,
+            x.count,
+          ) &&
+            (returning || this.delivery.permitted(this.shipment.order)))) &&
         !!win &&
         this.bot.currentWindow === win &&
         this.leased(task, a, b) &&
@@ -500,7 +522,15 @@ export class Resident {
         !this.permitted(b, j, x, "DEPOSIT")
       )
         return;
-      const current = w.plan(a === b);
+      const candidate = this.shipment
+        ? this.delivery.plan(this.shipment.order)
+        : undefined;
+      if (
+        this.shipment &&
+        candidate?.shipment.allocation !== this.shipment.allocation
+      )
+        return;
+      const current = this.shipment ? candidate?.move : w.plan(a === b);
       if (
         !current ||
         current.a !== a ||
@@ -514,6 +544,7 @@ export class Resident {
       const task = randomUUID(),
         t = w.now();
       const payload: Payload = {
+        shipment: this.shipment,
         driver,
         binding: this.identity,
         ruleRevision: w.revision,
@@ -564,6 +595,7 @@ export class Resident {
           n,
           JSON.stringify(before),
         );
+        if (this.shipment) this.delivery.attach(this.shipment, task);
         for (const uid of [...new Set([a.uid, b.uid])].sort())
           s.run(
             "insert into reservations values(?,?,?)",
@@ -615,6 +647,8 @@ export class Resident {
         this.w.now(),
         task,
       );
+      if (this.shipment)
+        this.delivery.finish(this.shipment, task, done, r.taken > 0);
       s.run("delete from reservations where task_id=?", task);
     });
     if (done && box?.role === "STORAGE" && !box.category && x?.category)
@@ -782,6 +816,7 @@ export class Resident {
           "SOURCE_CHANGED",
         );
       s.tx(() => {
+        if (p.shipment) this.delivery.manual(p.shipment);
         const resolution = {
           reason: request.reason,
           at: w.now(),
@@ -893,7 +928,11 @@ export class Resident {
         base.src[i]?.[0] === x.variantId &&
         Number(base.src[i]?.[1]) >= n &&
         ["INPUT", "STORAGE", "OVERFLOW", "MIXED"].includes(a.role) &&
-        ["STORAGE", "OVERFLOW", "EXCEPTION", "MIXED"].includes(b.role),
+        (p.shipment
+          ? b.role === "OUTPUT" &&
+            ["STORAGE", "MIXED"].includes(a.role) &&
+            this.delivery.matches(p.shipment, task, a, b, i, j, x.variantId, n)
+          : ["STORAGE", "OVERFLOW", "EXCEPTION", "MIXED"].includes(b.role)),
       "BINDING",
     );
     const steps = s.rows(
@@ -991,10 +1030,13 @@ export class Resident {
       return;
     }
     if (!put) {
-      s.run(
-        "update transfers set taken=planned,phase='IN_TRANSIT' where task_id=?",
-        task,
-      );
+      s.tx(() => {
+        s.run(
+          "update transfers set taken=planned,phase='IN_TRANSIT' where task_id=?",
+          task,
+        );
+        if (p.shipment) this.delivery.taken(p.shipment, task);
+      });
       w.bag = x;
       this.verifiedCargo = task;
     }
@@ -1024,6 +1066,10 @@ export class Resident {
       this.wait(task, "ARM_REQUIRED");
       return;
     }
+    if (p.shipment && !this.delivery.permitted(p.shipment.order)) {
+      await this.returnToSource(r, a, b, x, left, taken);
+      return;
+    }
     const epoch = this.g.epoch;
     let full = false;
     const opened = await this.port.visit(b, true, async () => {
@@ -1036,6 +1082,7 @@ export class Resident {
       }
       if (a === b) check(equal(snap(a.slots), left), "SOURCE_CHANGED");
       const changed = !equal(snap(b.slots), a === b ? left : base.dst);
+      if (p.shipment) check(!changed, "OUTPUT_CHANGED");
       if (changed) {
         if (b.role === "STORAGE" && !b.category && b.slots.some(Boolean)) {
           full = true;
@@ -1077,6 +1124,7 @@ export class Resident {
       await this.leg(task, a, b, i, j, x, false, taken);
     });
     if (!opened) this.wait(task, "DESTINATION_UNAVAILABLE");
+    else if (full && p.shipment) this.wait(task, "OUTPUT_BLOCKED");
     else if (full && !(await this.redirect(r, p, base, a, b)))
       await this.returnToSource(r, a, b, x, left, taken);
   }
@@ -1105,6 +1153,9 @@ export class Resident {
     w.busy = true;
     try {
       const pending = this.row();
+      this.shipment = pending
+        ? JSON.parse(pending.payload_json).shipment
+        : undefined;
       if (pending) {
         if (
           !g.armed &&
@@ -1120,7 +1171,12 @@ export class Resident {
       if (!g.armed || !this.qualified) return;
       if (this.bot.food < 20 || this.bot.health < 20) return;
       check(this.inventory(null), "CARGO_MISMATCH");
-      const m = w.plan() ?? (w.c.policy.autoCompact ? w.plan(true) : undefined);
+      const order = this.delivery.next();
+      this.shipment = order?.shipment;
+      const m =
+        order?.move ??
+        w.plan() ??
+        (w.c.policy.autoCompact ? w.plan(true) : undefined);
       if (m) await this.begin(m);
     } catch (err) {
       if (!this.port.current()) return;
@@ -1138,6 +1194,8 @@ export class Resident {
       this.qualified = false;
       const rows = this.db.rows(pendingSQL);
       for (const row of rows) {
+        const link = JSON.parse(row.payload_json).shipment;
+        if (link) this.delivery.review(link.order);
         this.db.run(
           "update tasks set status='REVIEW',error_code=?,updated_ms=? where id=?",
           reason,

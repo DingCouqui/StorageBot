@@ -1,10 +1,12 @@
+import { Topology } from "./topology.js";
 import mineflayer, { type Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import data from "minecraft-data";
 import { setTimeout as delay } from "node:timers/promises";
 import { Survey, nextSurvey } from "./survey.js";
 import { check, inside, walk, type Pos } from "../config.js";
-import { halves, path } from "../space.js";
+import { Navigation } from "./navigation.js";
+import { halves } from "../space.js";
 import { once } from "node:events";
 import { Resident, type Visit } from "./resident.js";
 import { World, keys, snap, type Box, type Slots } from "../world.js";
@@ -270,6 +272,7 @@ export const coords = (v: { x: number; y: number; z: number }): Pos => [
 ];
 export class Observer {
   session?: Survey;
+  private topology?: Topology;
   private nextDiscovery = Infinity;
   self = new Set<string>();
   bot?: Bot;
@@ -302,6 +305,7 @@ export class Observer {
       setTimeout(() => this.start(), 1000).unref();
       return;
     }
+    this.topology ??= new Topology(w);
     this.vitalsAt = 0;
     this.life.sampledAt = null;
     const gen = ++this.generation;
@@ -437,6 +441,12 @@ export class Observer {
               old.getProperties().facing === b.getProperties().facing
             )
               continue;
+            if (
+              old &&
+              ["barrel", "chest"].includes(old.name) &&
+              old.name !== b.name
+            )
+              this.topology!.removed(a);
             w.event(a, false);
           }
     });
@@ -539,6 +549,7 @@ export class Observer {
         [0, 1].every((y) => bot.blockAt(v.offset(0, y, 0))?.name === "air")
       );
     };
+    const navigation = new Navigation(bot, wh, floor, guard);
     const connection = new AbortController();
     bot.once("end", () => connection.abort());
     const localBlock = (a: Box) =>
@@ -570,6 +581,7 @@ export class Observer {
           a.uid,
         );
       };
+      if (this.topology!.pending(a)) return false;
       const h = half(a.at);
       const double = a.kind === "double_chest",
         pair = h ? halves(wh, h, half) : [];
@@ -605,46 +617,17 @@ export class Observer {
         return false;
       const v = new Vec3(...a.at),
         target = v.offset(0.5, 0.5, 0.5);
-      const route = path(
-        wh,
-        coords(bot.entity.position),
-        (p) => new Vec3(...p).offset(0.5, 1.62, 0.5).distanceTo(target) < 3.6,
-        floor,
-      );
-      if (!route.length) {
-        unavailable("UNREACHABLE");
+      if (
+        !(await navigation.approach(target, w.c.timing.movementTimeoutMs, () =>
+          nearby(a),
+        ))
+      ) {
+        if (nearby(a)) {
+          w.event(a, true);
+          isolate(a, "PLAYER_ACTIVE");
+        } else unavailable("UNREACHABLE");
         return false;
       }
-      const until = w.now() + w.c.timing.movementTimeoutMs;
-      steps: for (const step of route.slice(1)) {
-        const at = new Vec3(...step).offset(0.5, 0, 0.5);
-        try {
-          while (bot.entity.position.distanceTo(at) > 0.25) {
-            guard();
-            if (nearby(a)) {
-              w.event(a, true);
-              isolate(a, "PLAYER_ACTIVE");
-              break steps;
-            }
-            if (
-              !floor(step) ||
-              w.now() >= until ||
-              bot.entity.position.distanceTo(at) >= 1.35
-            ) {
-              unavailable("UNREACHABLE");
-              return false;
-            }
-            await bot.lookAt(at.offset(0, 1.62, 0), true);
-            guard();
-            bot.setControlState("forward", true);
-            await delay(45);
-          }
-        } finally {
-          bot.clearControlStates();
-        }
-      }
-      if (a.active) return false;
-      await delay(300);
       guard();
       if (
         nearby(a) ||
@@ -753,6 +736,9 @@ export class Observer {
     };
     const resident = new Resident(w, bot, this.env, {
       visit,
+      cost: (a) =>
+        navigation.route(new Vec3(...a.at).offset(0.5, 0.5, 0.5)).length ||
+        Infinity,
       nearby,
       guard,
       current,
@@ -760,6 +746,7 @@ export class Observer {
       topology: (a) => {
         const h = half(a.at);
         return (
+          !this.topology!.pending(a) &&
           !!h &&
           h.kind === (a.kind === "double_chest" ? "chest" : a.kind) &&
           JSON.stringify(halves(wh, h, half)) ===
@@ -838,17 +825,8 @@ export class Observer {
         if (failure && g.latch === "NONE") throw failure;
         if (g.latch !== "NONE") continue;
       }
-      for (const def of wh.containers.filter(
-        (d) =>
-          d.kind === "double_chest" &&
-          d.role !== "IGNORED" &&
-          !w.boxes.some((b) => b.id === d.id),
-      )) {
-        const h = half(def.at);
-        if (!h) continue;
-        const pair = halves(wh, h, half);
-        if (pair.length === 2) w.registerDouble(def.id, pair[0], pair[1]);
-      }
+      if (this.topology!.inspect(half)) this.nextDiscovery = w.now();
+      if (g.latch !== "NONE") continue;
       if (resident.priority()) {
         await resident.step();
         await delay(500);
@@ -873,7 +851,14 @@ export class Observer {
           guard();
           let verified = false;
           try {
-            verified = await visit(a, !!session);
+            const pollingOutput =
+              a.role === "OUTPUT" &&
+              w.now() - a.last >= w.c.timing.inputPollMs &&
+              !!w.db.one(
+                "select 1 from output_claims where container_id=? and released_ms is null",
+                a.uid,
+              );
+            verified = await visit(a, !!session || pollingOutput);
           } finally {
             if (current() && session?.current) session.record(a, verified);
           }

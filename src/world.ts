@@ -155,7 +155,15 @@ export class World {
         a.id,
       );
       if (!row) {
-        if (a.kind === "double_chest") continue;
+        if (
+          a.kind === "double_chest" ||
+          (!db.c.sim &&
+            db.one(
+              "select 1 from containers where label=? and retired_ms is not null",
+              a.id,
+            ))
+        )
+          continue;
         db.run(
           "insert into containers(id,warehouse_id,label,generation,x,y,z,kind,role,zone_id,category_id,capacity) values(?,?,?,?,?,?,?,?,?,?,?,27)",
           uuid(),
@@ -297,6 +305,21 @@ export class World {
       return;
     }
     s.tx(() => {
+      s.run(
+        "update orders set status='REVIEW',version=version+1,updated_ms=? where status in ('WAITING','PICKING','QUEUED','DELIVERING') and id in (select order_id from output_claims where released_ms is null and container_id=? union select l.order_id from order_allocations h join order_lines l on l.id=h.line_id where h.container_id=? and h.state in ('HELD','TAKEN','REVIEW'))",
+        this.now(),
+        a.uid,
+        a.uid,
+      );
+      s.run(
+        "update output_claims set state='REVIEW' where released_ms is null and (container_id=? or order_id in (select id from orders where status='REVIEW'))",
+        a.uid,
+      );
+      s.run(
+        "update blockages set resolved_ms=?,breaker='CLOSED',due_ms=null,epoch=epoch+1 where scope='CONTAINER' and scope_key=? and resolved_ms is null",
+        this.now(),
+        a.uid,
+      );
       if (
         s.one(
           "select 1 from reservations where container_id=? union select 1 from output_claims where container_id=? and released_ms is null union select 1 from order_allocations where container_id=? and state in ('HELD','TAKEN','REVIEW')",
@@ -310,6 +333,10 @@ export class World {
         "update tasks set status='REVIEW' where id in (select task_id from reservations where container_id=?)",
         a.uid,
       );
+      s.run(
+        "update transfers set phase='REVIEW' where task_id in (select task_id from reservations where container_id=?) and phase not in ('COMPLETED','CANCELLED')",
+        a.uid,
+      );
       s.run("delete from supply_sources where container_id=?", a.uid);
       s.run(
         "update containers set retired_ms=?,sync_state='STALE',availability='MISSING',dirty_seq=? where id=?",
@@ -320,6 +347,49 @@ export class World {
       s.run("update warehouses set revision=revision+1");
     });
     this.boxes = this.boxes.filter((x) => x !== a);
+  }
+  registerSingle(label: string) {
+    const a = this.c.warehouse.containers.find((d) => d.id === label);
+    check(
+      a &&
+        a.kind !== "double_chest" &&
+        a.role !== "IGNORED" &&
+        !this.boxes.some((b) => b.id === label),
+    );
+    const uid = uuid(),
+      generation = this.generation(a.at, label);
+    this.db.tx(() => {
+      this.db.run(
+        "insert into containers(id,warehouse_id,label,generation,x,y,z,kind,role,zone_id,category_id,capacity) values(?,?,?,?,?,?,?,?,?,?,?,27)",
+        uid,
+        this.c.warehouse.id,
+        label,
+        generation,
+        ...a.at,
+        a.kind,
+        a.role,
+        a.zone ?? null,
+        a.category ?? null,
+      );
+      const priority = this.c.s?.supply.sources.indexOf(label) ?? -1;
+      if (priority >= 0)
+        this.db.run("insert into supply_sources values(?,?)", uid, priority);
+      this.db.run("update warehouses set revision=revision+1");
+    });
+    this.boxes.push({
+      ...a,
+      uid,
+      generation,
+      version: 0,
+      dirty: 0,
+      last: -1,
+      slots: Array(27).fill(null),
+      physical: Array(27).fill(null),
+      ok: false,
+      active: false,
+      cool: 0,
+      due: 0,
+    });
   }
   generation(p: number[], label: string) {
     return (

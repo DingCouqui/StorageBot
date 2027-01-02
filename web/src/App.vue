@@ -73,6 +73,10 @@ function refresh() {
   timer = setTimeout(load, 180);
 }
 socket.on("connect", refresh);
+socket.on("order:ready", ({ box }) =>
+  ElMessage.success(t("orders.ready", { box })),
+);
+socket.on("order:blocked", () => ElMessage.warning(label("REVIEW")));
 socket.onAny(refresh);
 async function api(path, body, method = "POST") {
   const headers = { "Accept-Language": locale.value };
@@ -153,7 +157,12 @@ async function load() {
     const a = (await api("status")).data;
     if (gen !== seq) return;
     status.value = a;
-    if (k === "overview") {
+    if (k === "orders" && !a.orderWeb) {
+      rows.value = [];
+      total.value = 0;
+      points.value = {};
+      preview.value = null;
+    } else if (k === "overview") {
       const [i, b] = await Promise.all([
         api("inventory?limit=200"),
         api("containers?limit=200"),
@@ -177,7 +186,13 @@ async function load() {
       if (gen !== seq) return;
       rows.value = r.data;
       total.value = r.total;
-      if (k === "orders") points.value = (await api("delivery-points")).data;
+      if (k === "orders") {
+        points.value = (await api("delivery-points")).data;
+        if (!points.value.modes.includes(mode.value))
+          mode.value = points.value.modes[0];
+        if (!points.value.fixedLabels.includes(fixedLabel.value))
+          fixedLabel.value = points.value.fixedLabels[0];
+      }
       if (k === "custom-items/unknown" && !ruleRev.value) {
         await reloadRules();
       }
@@ -471,7 +486,10 @@ const headers = {
             </table>
           </div>
         </template>
-        <template v-if="tab === 'orders'">
+        <p class="warn" v-if="tab === 'orders' && !status.orderWeb">
+          {{ t("errors.CHANNEL_DISABLED") }}
+        </p>
+        <template v-if="tab === 'orders' && status.orderWeb">
           <p class="warn">{{ u("risk") }}</p>
           <section v-for="x in cart" :key="x.variantId" class="bar">
             {{ item(x) }} · {{ x.variantId.slice(0, 8) }}
@@ -492,7 +510,12 @@ const headers = {
             ><select v-if="mode === 'FIXED'" v-model="fixedLabel">
               <option v-for="x in points.fixedLabels">{{ x }}</option></select
             ><button @click="order(false)">{{ u("preview") }}</button
-            ><button class="primary" v-if="preview" @click="order(true)">
+            ><button
+              class="primary"
+              v-if="preview?.previewId"
+              :disabled="!status.armed"
+              @click="order(true)"
+            >
               {{ t("orders.create") }}
             </button>
           </section></template

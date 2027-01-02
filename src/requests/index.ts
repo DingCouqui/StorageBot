@@ -204,6 +204,14 @@ export class Orders {
         a.slots.forEach((x, i) => {
           if (
             x?.variantId !== item.variantId ||
+            (!w.c.sim &&
+              (x.recognition !== "VANILLA" ||
+                x.effectivePolicy !== "NORMAL" ||
+                w.held(a, i) > 0 ||
+                this.db.one(
+                  "select 1 from reservations where container_id=?",
+                  a.uid,
+                ))) ||
             !x.movable ||
             (categories && !categories.includes(x.category ?? "")) ||
             !w.safety.allows(keys(a, i, x), "WITHDRAW")
@@ -235,17 +243,53 @@ export class Orders {
         check(!left, "INSUFFICIENT");
       }
     }
+    let slots = parts.length;
+    if (!w.c.sim) {
+      const packed: typeof parts = [];
+      slots = 0;
+      let remaining = 0,
+        variant = "";
+      for (const part of parts) {
+        let qty = part.n;
+        while (qty > 0) {
+          if (!remaining || variant !== part.x.variantId) {
+            variant = part.x.variantId;
+            remaining = part.x.maxStack;
+            slots++;
+          }
+          const n = Math.min(remaining, qty);
+          packed.push({ ...part, n });
+          remaining -= n;
+          qty -= n;
+        }
+      }
+      parts.splice(0, parts.length, ...packed);
+    }
     const labels =
       r.mode === "FIXED"
         ? [r.fixedLabel!]
         : this.cfg.dynamicPool.slice().sort();
     const pool = labels
-      .map((l) => w.box(l))
-      .filter((b) => b.role === "OUTPUT" && b.slots.length >= parts.length);
-    check(pool.length, "SPLIT_ORDER");
+      .flatMap((l) => w.boxes.filter((a) => a.id === l))
+      .filter((b) => b.role === "OUTPUT" && b.slots.length >= slots);
+    check(
+      pool.length ||
+        (!w.c.sim && labels.some((l) => !w.boxes.some((a) => a.id === l))),
+      "SPLIT_ORDER",
+    );
+    const costs = new Map<string, number>();
+    if (!w.c.sim && w.resident) {
+      for (const a of pool) costs.set(a.uid, w.resident.cost(a));
+      if (r.mode === "DYNAMIC")
+        pool.sort(
+          (a, b) =>
+            costs.get(a.uid)! - costs.get(b.uid)! || a.id.localeCompare(b.id),
+        );
+    }
     const b = pool.find(
       (a) =>
         w.fresh(a) &&
+        Number.isFinite(costs.get(a.uid) ?? 0) &&
         !a.slots.some(Boolean) &&
         !this.db.one(
           "select id from output_claims where container_id=? and released_ms is null",
@@ -253,11 +297,11 @@ export class Orders {
         ) &&
         parts.every((p) => w.safety.allows(keys(a, undefined, p.x), "DEPOSIT")),
     );
-    return { parts, b };
+    return { parts, b, slots };
   }
   preview(raw: unknown, owner: string, via: Via) {
     const { p, r } = this.checkRequest(raw, owner, via),
-      { b, parts } = this.allocate(r, p?.rights.categories);
+      { b, parts, slots } = this.allocate(r, p?.rights.categories);
     return {
       previewId: digest([
         owner,
@@ -268,7 +312,8 @@ export class Orders {
         parts.map((x) => [x.a.uid, x.i, x.n]),
       ]),
       status: b ? "QUEUED" : "WAITING",
-      slots: parts.length,
+      target: b?.id ?? null,
+      slots,
       shared: true,
     };
   }
@@ -289,7 +334,10 @@ export class Orders {
         return old.id as string;
       }
       check(
-        w.c.sim && w.safety.armed && w.safety.latch === "NONE",
+        (w.c.sim ||
+          (w.resident?.eligible && ["WEB", "CONSOLE"].includes(via))) &&
+          w.safety.armed &&
+          w.safety.latch === "NONE",
         "NOT_READY",
       );
       if (via === "WEB")
@@ -515,6 +563,14 @@ export class Orders {
       this.w.now(),
       id,
     );
+    if (!this.w.c.sim)
+      this.db.run(
+        "insert into order_events(order_id,event_key,code,at_ms) values(?,?,?,?)",
+        id,
+        "status-" + this.get(id).version,
+        state,
+        this.w.now(),
+      );
   }
   cancel(id: string, owner: string, version: number, via: Via = "WEB") {
     const s = this.db,
@@ -529,6 +585,16 @@ export class Orders {
       "STALE_PLAN",
     );
     s.tx(() => {
+      if (
+        !this.w.c.sim &&
+        s.one(
+          "select 1 from order_allocations h join order_lines l on l.id=h.line_id join transfers t on t.task_id=h.task_id where l.order_id=? and t.phase not in ('COMPLETED','CANCELLED')",
+          id,
+        )
+      ) {
+        this.set(id, "CANCELLING");
+        return;
+      }
       if (
         s.one(
           "select 1 from order_allocations h join order_lines l on h.line_id=l.id where order_id=? and h.state in ('TAKEN','REVIEW')",
@@ -560,7 +626,7 @@ export class Orders {
       o = this.get(id);
     if (
       !w.safety.armed ||
-      w.busy ||
+      (w.c.sim ? w.busy : o.status !== "WAITING") ||
       !["WAITING", "QUEUED", "PICKING", "DELIVERING"].includes(o.status)
     )
       return;
@@ -594,8 +660,13 @@ export class Orders {
             this.set(id, "QUEUED");
           }
         });
-      } catch {
-        this.set(id, "FAILED");
+      } catch (err) {
+        if (w.c.sim) this.set(id, "FAILED");
+        else if (!(
+          err instanceof Error &&
+          ["INSUFFICIENT", "SPLIT_ORDER"].includes(err.message)
+        ))
+          throw err;
       }
       return;
     }
@@ -666,24 +737,35 @@ export class Orders {
       s.run("update output_claims set state='REVIEW' where order_id=?", id);
     }
   }
-  empty = new Map<string, number>();
+  empty = new Map<string, { at: number; dirty: number; version: number }>();
   release() {
     for (const o of this.db.rows(
       "select * from output_claims where state='AWAITING_EMPTY'",
     )) {
-      const b = this.w.box(o.container_id);
+      const b = this.w.boxes.find((a) => a.uid === o.container_id);
+      if (!b) continue;
       if (!this.w.fresh(b) || b.slots.some(Boolean)) {
         this.empty.delete(o.id);
         continue;
       }
       const prev = this.empty.get(o.id);
-      if (prev === undefined) this.empty.set(o.id, b.last);
-      else if (b.last > prev)
+      if (!prev || prev.dirty !== b.dirty || prev.version !== b.version)
+        this.empty.set(o.id, {
+          at: b.last,
+          dirty: b.dirty,
+          version: b.version,
+        });
+      else if (
+        b.last > prev.at &&
+        (this.w.c.sim || b.last - prev.at >= this.cfg.emptyCooldownMs)
+      ) {
         this.db.run(
           "update output_claims set state='RELEASED',released_ms=? where id=?",
           this.w.now(),
           o.id,
         );
+        this.empty.delete(o.id);
+      }
     }
   }
 }

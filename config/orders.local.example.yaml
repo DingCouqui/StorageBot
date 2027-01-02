@@ -1,0 +1,17 @@
+# Copy to orders.local.yaml only after mapping these labels to OUTPUT containers in local.yaml.
+# 先在 local.yaml 配置真实的 OUTPUT 容器，再按实际标签填写并复制到 orders.local.yaml。
+schemaVersion: 1
+channels: {WHISPER: false, PUBLIC: false, WEB: true, CONSOLE: true}
+publicPrefix: "!sb"
+defaultMode: DYNAMIC
+fixedLabels: [PICKUP_FIXED]
+dynamicPool: [PICKUP_A, PICKUP_B]
+requestLimitPerMinute: 6
+maxOpenOrdersPerOwner: 2
+maxLines: 12
+maxUnits: 1728
+repeatWindowMs: 10000
+emptyCooldownMs: 30000
+waitTimeoutMs: 900000
+webGrantTtlMs: 3600000
+trustedPlayers: []
