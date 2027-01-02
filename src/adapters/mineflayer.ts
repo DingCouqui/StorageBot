@@ -908,11 +908,23 @@ export class Observer {
       const available = due.filter((r) =>
         w.boxes.some((a) => a.uid === r.scope_key && w.now() >= a.cool),
       );
+      // A nearby player can block the entire aisle. Spend the limited read
+      // budget on both ends of an unfinished transfer before unrelated boxes.
+      const cargo = available.length
+        ? w.db.one(
+            "select src,dst from transfers where phase in ('WITHDRAWING','IN_TRANSIT','DEPOSITING','RECOVERING')",
+          )
+        : undefined;
       const probe =
         available.find(
           (r) =>
             r.id === w.probeRequest?.id && r.epoch === w.probeRequest?.epoch,
-        ) ?? available[0];
+        ) ??
+        available.find(
+          (r) =>
+            cargo && (r.scope_key === cargo.src || r.scope_key === cargo.dst),
+        ) ??
+        available[0];
       if (probe && !bot.currentWindow && !w.busy && !g.busy) {
         const a = w.box(probe.scope_key);
         let failure: unknown;

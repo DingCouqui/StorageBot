@@ -24,6 +24,17 @@ function setup(file = ":memory:") {
     life: new Survival(w),
   };
 }
+it("leaves compatible stock in an unbound storage box without assigning it", () => {
+  const { w } = setup();
+  const b = w.box("M2");
+  b.physical[0] = w.stack("minecraft:iron_ingot", 7);
+  w.survey();
+  expect(w.plan()).toBeUndefined();
+  expect(b.category).toBeUndefined();
+  b.physical[1] = w.stack("minecraft:oak_log", 3);
+  w.survey();
+  expect(w.plan()).toMatchObject({ i: 1, n: 3 });
+});
 afterEach(() => {
   for (const s of stores.splice(0)) if (s.db.open) s.db.close();
   for (const f of files.splice(0)) unlinkSync(f);

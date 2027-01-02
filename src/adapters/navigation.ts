@@ -40,8 +40,15 @@ export class Navigation {
     return (
       hit &&
       "position" in hit &&
-      hit.position instanceof Vec3 &&
-      hit.position.equals(target.floored())
+      // Mineflayer can load a different copy of vec3 than the application.
+      typeof hit.position === "object" &&
+      hit.position !== null &&
+      "x" in hit.position &&
+      hit.position.x === Math.floor(target.x) &&
+      "y" in hit.position &&
+      hit.position.y === Math.floor(target.y) &&
+      "z" in hit.position &&
+      hit.position.z === Math.floor(target.z)
     );
   }
   route(target: Vec3, avoid = new Set<string>()) {
@@ -93,6 +100,9 @@ export class Navigation {
                 blocked = true;
                 break;
               }
+              // Slow down before the last few ticks of a one-block approach.
+              // Residual velocity must not carry the hitbox across a walk boundary.
+              bot.setControlState("sneak", distance < 0.85);
               bot.setControlState("forward", true);
               await delay(45);
             }

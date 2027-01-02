@@ -827,6 +827,10 @@ export class World {
         const zone = this.c.warehouse.rules.find(
           (r) => r.id === x.category,
         )?.zone;
+        // An occupied, unbound container is not evidence of a wrong category.
+        // Leave compatible stock in place without inferring a permanent binding.
+        if (a.role === "STORAGE" && !a.category && zone && a.zone === zone)
+          continue;
         const choices: { b: Box; j: number; p: number; n: number }[] = [];
         for (const b of boxes) {
           if (preview && performance.now() >= preview.deadline) return;

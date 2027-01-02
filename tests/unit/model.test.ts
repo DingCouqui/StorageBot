@@ -1,4 +1,7 @@
 import { it, expect } from "vitest";
+import type { Bot } from "mineflayer";
+import { Vec3 } from "vec3";
+import { Navigation } from "../../src/adapters/navigation.js";
 import { config, fixture, read, survival } from "../../src/config.js";
 import {
   canonical,
@@ -10,6 +13,24 @@ import { path, halves, type Half } from "../../src/space.js";
 import { words, norm } from "../../src/requests/index.js";
 const c = config(),
   w = c.warehouse;
+it("accepts ray hits across vec3 copies but rejects obstructed targets", () => {
+  const hit = { position: { x: 2, y: 64, z: 2 } };
+  const bot = {
+    entity: { position: new Vec3(...w.home) },
+    entities: {},
+    world: { raycast: () => hit },
+  } as unknown as Bot;
+  const nav = new Navigation(
+    bot,
+    w,
+    () => true,
+    () => {},
+  );
+  const target = new Vec3(2.5, 64.5, 2.5);
+  expect(nav.route(target)).toEqual([w.home]);
+  hit.position.z = 3;
+  expect(nav.route(target)).toEqual([]);
+});
 it("A01 A93 rejects incomplete profiles and unsafe defaults", () => {
   expect(() => config({ STORAGEBOT_MODE: "live" })).toThrow("MC_HOST");
   expect(() => config({ STORAGEBOT_ALLOW_WRITE: "yes" })).toThrow();
