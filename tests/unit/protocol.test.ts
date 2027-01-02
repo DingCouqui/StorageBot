@@ -1,3 +1,4 @@
+import { inventoryGuard } from "../../src/adapters/paper-inventory.js";
 import { it, expect } from "vitest";
 import { config } from "../../src/config.js";
 import { classify } from "../../src/items/index.js";
@@ -84,4 +85,27 @@ it.each([27, 54])("A06 A10 A13 exact slot in %i", async (cap) => {
   win.cursor = slots[0];
   await expect(exact(port, cap, 1, 0, 5, false, signal)).rejects.toThrow();
   expect(calls).toBe(8);
+});
+
+it("A79 A81 observation preserves a reserved stack without granting live access", () => {
+  const bag: Slots = Array(36).fill(null);
+  const stack = {
+    ...classify("minecraft:bread", {}, config()),
+    count: 30,
+    maxStack: 64,
+  };
+  inventoryGuard(bag, true)(bag);
+  bag[35] = stack;
+  const verify = inventoryGuard(bag, false);
+  verify(structuredClone(bag));
+  expect(() => inventoryGuard(bag, true)).toThrow("BAG");
+  stack.count--;
+  expect(() => verify(bag)).toThrow("CARGO");
+  bag[35] = { ...stack, count: 30, variantId: "changed" };
+  expect(() => verify(bag)).toThrow("CARGO");
+  bag[35] = { ...stack, recognition: "UNKNOWN" };
+  expect(() => inventoryGuard(bag, false)).toThrow("BAG");
+  bag[35] = null;
+  bag[0] = stack;
+  expect(() => inventoryGuard(bag, false)).toThrow("BAG");
 });

@@ -108,6 +108,7 @@ export class DeathRecovery {
   private synced = false;
   private respawned = false;
   private spawned = false;
+  private aliveAgain = false;
   active = false;
   private id = "";
   constructor(
@@ -117,6 +118,10 @@ export class DeathRecovery {
     private current: () => boolean,
     private inside: () => boolean,
   ) {
+    b.on("health", () => {
+      if (this.current() && this.active && this.respawned && b.health > 0)
+        this.aliveAgain = true;
+    });
     b._client.on("window_items", (packet) => {
       if (
         this.current() &&
@@ -167,6 +172,7 @@ export class DeathRecovery {
   spawn() {
     if (!this.active) return false;
     if (this.respawned) this.spawned = true;
+    if (this.spawned && this.b.health > 0) this.aliveAgain = true;
     return true;
   }
   fail(reason: string) {
@@ -189,6 +195,7 @@ export class DeathRecovery {
             "update transfers set phase='REVIEW' where task_id=(select task_id from death_cases where id=?) and phase not in ('COMPLETED','CANCELLED')",
             this.id,
           );
+          s.reviewInterrupted(this.w.now());
         }
       });
     this.life.block = reason;
@@ -202,7 +209,12 @@ export class DeathRecovery {
       g = w.safety,
       s = w.db,
       p = w.c.s?.death;
-    if (this.active) this.fail("REPEATED_DEATH");
+    // Repeated zero-health notifications before a confirmed revival describe
+    // one incident. A second death after revival must keep both records.
+    if (!this.current() || (this.active && !this.aliveAgain)) return false;
+    const repeated = this.active;
+    if (repeated) this.fail("REPEATED_DEATH");
+    this.aliveAgain = false;
     this.active = true;
     const prior = this.last,
       id = (this.id = randomUUID()),
@@ -267,6 +279,7 @@ export class DeathRecovery {
       s.meta.ruleRevision === w.revision &&
       !g.blocks.some((r) => r.scope === "GLOBAL");
     try {
+      check(!repeated, "REPEATED_DEATH");
       check(grant && p?.autoRespawn && valid(), "RESPAWN_NOT_AUTHORIZED");
       const deadline = w.now() + p.respawnTimeoutMs;
       await delay(250);

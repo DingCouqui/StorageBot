@@ -135,11 +135,18 @@ export async function exact(
     check(
       port.valid() && JSON.stringify(prior) === JSON.stringify(port.current()),
     );
-    const observation = port.serverObservation(signal);
-    await Promise.all([
-      port.clickWindow(i, button, 0),
-      observation.then((a) => check(equal(a), "ACK_UNKNOWN")),
-    ]);
+    const pending = new AbortController();
+    try {
+      const observation = port.serverObservation(
+        AbortSignal.any([signal, pending.signal]),
+      );
+      await Promise.all([
+        observation.then((a) => check(equal(a), "ACK_UNKNOWN")),
+        (async () => port.clickWindow(i, button, 0))(),
+      ]);
+    } finally {
+      pending.abort();
+    }
     signal.throwIfAborted();
     check(port.valid() && equal(port.current()), "ACK_UNKNOWN");
     port.confirm();
@@ -371,28 +378,9 @@ export class Observer {
       this.session?.finish(true);
       this.session = undefined;
       g.disconnect();
-      if (
-        w.db.run(
-          "update survival_actions set state='REVIEW' where state='INTENT'",
-        ).changes
-      )
-        g.stop("REVIEW");
-      if (
-        w.db.one(
-          "select 1 from transfer_steps s join transfers t on s.task_id=t.task_id where s.confirmed_ms is null and t.phase not in ('COMPLETED','CANCELLED')",
-        )
-      ) {
-        w.db.tx(() => {
-          g.stop("REVIEW");
-          w.db.run(
-            "update transfers set phase='REVIEW' where phase not in ('COMPLETED','CANCELLED') and task_id in (select task_id from transfer_steps where confirmed_ms is null)",
-          );
-          w.db.run(
-            "update tasks set status='REVIEW',error_code='ACK_UNKNOWN',updated_ms=? where id in (select task_id from transfers where phase='REVIEW')",
-            w.now(),
-          );
-        });
-      }
+      w.db.tx(() => {
+        if (w.db.reviewInterrupted(w.now())) g.stop("REVIEW");
+      });
       for (const a of w.boxes) a.ok = false;
       w.db.run(
         "update containers set sync_state='STALE',availability='UNLOADED'",

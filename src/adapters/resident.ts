@@ -1716,6 +1716,7 @@ export class Resident {
       );
       db.run("delete from reservations where task_id=?", task);
     });
+    this.filling = (life.reserve?.count ?? 0) < life.profile.supply.targetReserve;
     life.block = "";
     return true;
   }

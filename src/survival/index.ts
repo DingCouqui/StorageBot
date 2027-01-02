@@ -220,8 +220,8 @@ export class Survival {
     }
   }
   confirm(id: string, n: number) {
-    this.w.db.run(
-      "update survival_actions set state='CONFIRMED',actual=?,after_json=? where id=? and state='INTENT'",
+    const result = this.w.db.run(
+      "update survival_actions set state='CONFIRMED',actual=?,after_json=? where id=? and state='INTENT' and planned=? and json_extract(before_json,'$.pending') is null",
       n,
       JSON.stringify({
         food: this.food,
@@ -229,7 +229,9 @@ export class Survival {
         origin: this.origin,
       }),
       id,
+      n,
     );
+    check(result.changes === 1, "SURVIVAL_REVIEW");
   }
   tick(observe = (food: number) => food + 5) {
     if (!this.allowed) return;

@@ -148,7 +148,16 @@ export class App {
     };
     let configDraft = "";
     const limits = new Map<string, { n: number; t: number }>(),
-      drafts = new Map<string, { items: Registry; rev: number; at: number }>();
+      drafts = new Map<
+        string,
+        {
+          items: Registry;
+          rev: number;
+          at: number;
+          config: string;
+          rules: number;
+        }
+      >();
     app.disable("x-powered-by");
     app.use((req, res, next) => {
       res.set("X-Content-Type-Options", "nosniff");
@@ -250,7 +259,30 @@ export class App {
         check(x, "NOT_FOUND");
         return send(x);
       };
+      const recheckState = (r: Record<string, unknown>) => {
+        if (r.breaker === "CLOSED") return "CLOSED";
+        if (r.policy === "ON_CHANGE" || r.policy === "MANUAL") return r.policy;
+        if (r.breaker !== "OPEN" || g.busy || w.busy) return "BUSY";
+        if (!g.connected || g.latch !== "NONE") return "PAUSED";
+        const target = w.boxes.find((a) => a.uid === r.scope_key);
+        if (
+          !target ||
+          r.scope !== "CONTAINER" ||
+          r.due_ms == null ||
+          !(c.sim
+            ? r.reason_code === "OPEN_TIMEOUT" && r.operation === "OPEN"
+            : r.operation === "TRANSFER" && r.policy === "AUTO")
+        )
+          return "AUTOMATIC";
+        if (
+          target.active ||
+          Math.max(target.cool, target.due, Number(r.due_ms)) > w.now()
+        )
+          return "COOLDOWN";
+        return "READY";
+      };
       const pub = [
+        "overview",
         "status",
         "inventory",
         "containers",
@@ -318,6 +350,7 @@ export class App {
               if (root === "custom-items" && id === "rules")
                 return send({
                   items: w.items,
+                  categories: c.warehouse.rules.map((r) => r.id),
                   ruleRevision: w.revision,
                   history: s
                     .rows(
@@ -405,6 +438,7 @@ export class App {
                 ),
               );
             }
+            case "overview":
             case "containers": {
               const rows = w.boxes.map((a) => ({
                 id: a.uid,
@@ -421,6 +455,30 @@ export class App {
                 slots: id ? a.slots : undefined,
                 used: a.slots.filter(Boolean).length,
               }));
+              if (root === "overview") {
+                const totals = {
+                  observed: 0,
+                  available: 0,
+                  uncertain: 0,
+                  reserved: 0,
+                  inTransit: 0,
+                };
+                for (const item of w.inventory())
+                  for (const key of Object.keys(
+                    totals,
+                  ) as (keyof typeof totals)[])
+                    totals[key] += item[key];
+                return send({
+                  totals,
+                  boxes: rows.map(({ id, label, role, at, state }) => ({
+                    id,
+                    label,
+                    role,
+                    at,
+                    state,
+                  })),
+                });
+              }
               return id ? detail(rows.find((a) => a.id === id)) : list(rows);
             }
             case "zones":
@@ -464,18 +522,52 @@ export class App {
               }
               return id ? detail(rows.find((x) => x.id === id)) : list(rows);
             }
-            case "blockages":
-              return id
-                ? detail(
-                    g.blocks.find((x) => x.id === id) && {
-                      ...g.blocks.find((x) => x.id === id),
-                      history: s.rows(
-                        "select event,at_ms from blockage_history where blockage_id=?",
-                        id,
-                      ),
-                    },
-                  )
-                : list(g.blocks);
+            case "blockages": {
+              const labels = new Map(w.boxes.map((a) => [a.uid, a.id]));
+              const describe = (r: Record<string, any>) => ({
+                id: r.id,
+                scope: r.scope,
+                operation: r.operation,
+                reason_code: r.reason_code,
+                target: labels.get(r.scope_key) ?? r.scope_key,
+                severity: r.severity,
+                confidence: r.confidence,
+                policy: r.policy,
+                breaker: r.breaker,
+                first_ms: r.first_ms,
+                last_ms: r.last_ms,
+                due_ms: r.due_ms,
+                resolved_ms: r.resolved_ms,
+                failures: r.failures,
+                successes: r.successes,
+                epoch: r.epoch,
+                threshold: c.r.successThreshold,
+                recheck: recheckState(r),
+              });
+              if (id) {
+                const row = s.one("select * from blockages where id=?", id);
+                check(row, "NOT_FOUND");
+                return send({
+                  ...describe(row),
+                  history: s.rows(
+                    "select event,at_ms from blockage_history where blockage_id=? order by at_ms desc,id desc limit 50",
+                    id,
+                  ),
+                });
+              }
+              const rows =
+                q.breaker === "CLOSED"
+                  ? s.rows(
+                      "select * from blockages where resolved_ms is not null order by resolved_ms desc,id",
+                    )
+                  : g.blocks.sort(
+                      (a, b) =>
+                        b.severity - a.severity ||
+                        b.last_ms - a.last_ms ||
+                        a.id.localeCompare(b.id),
+                    );
+              return list(rows.map(describe));
+            }
             case "survival":
               return id === "deaths"
                 ? list(
@@ -495,16 +587,51 @@ export class App {
                       ? { food: null, hp: null, observedAt: null }
                       : {}),
                   });
-            case "trusted-players":
+            case "trusted-players": {
+              if (id === "options")
+                return send({
+                  fixedLabels: c.o?.fixedLabels ?? [],
+                  categories: c.warehouse.rules.map((r) => r.id),
+                  maxUnits: c.o?.maxUnits,
+                  web: !!c.o?.channels.WEB,
+                });
+              check(!id, "NOT_FOUND");
+              const search = z
+                .string()
+                .trim()
+                .max(36)
+                .parse(q.q ?? "");
               return list(
-                s.rows("select * from trusted_players").map((x) => ({
-                  ...x,
-                  grants: s.rows(
-                    "select id,expires_ms from web_grants where player_id=? and revoked_ms is null",
-                    x.id,
-                  ),
-                })),
+                s
+                  .rows(
+                    "select id,player_uuid,enabled,expires_ms,version,permissions_json from trusted_players where instr(lower(player_uuid),lower(?))>0 order by player_uuid",
+                    search,
+                  )
+                  .map((x) => {
+                    const rights = JSON.parse(x.permissions_json);
+                    const expired =
+                      x.expires_ms !== null && x.expires_ms <= w.now();
+                    const canGrant = !!(
+                      x.enabled &&
+                      !expired &&
+                      c.o?.channels.WEB &&
+                      rights.channels.includes("WEB") &&
+                      rights.actions.includes("QUERY")
+                    );
+                    return {
+                      ...x,
+                      expired,
+                      canGrant,
+                      grants: s.rows(
+                        "select id,expires_ms from web_grants where player_id=? and player_version=? and revoked_ms is null and expires_ms>? order by expires_ms",
+                        x.id,
+                        x.version,
+                        w.now(),
+                      ),
+                    };
+                  }),
               );
+            }
             case "delivery-points": {
               const p = o.player(owner, "WEB", "QUERY");
               return send({
@@ -536,7 +663,7 @@ export class App {
                     a.id,
                   )?.label,
                   lines: s.rows(
-                    "select variant_id,requested,delivered,requested-delivered remaining,(select coalesce(sum(qty),0) from order_allocations where line_id=l.id and state='HELD') reserved,(select coalesce(sum(qty),0) from order_allocations where line_id=l.id and state='TAKEN') inTransit from order_lines l where order_id=?",
+                    "select l.variant_id,v.registry_name as baseId,requested,delivered,requested-delivered remaining,(select coalesce(sum(qty),0) from order_allocations where line_id=l.id and state='HELD') reserved,(select coalesce(sum(qty),0) from order_allocations where line_id=l.id and state='TAKEN') inTransit from order_lines l join item_variants v on v.id=l.variant_id where order_id=? order by l.rowid",
                     a.id,
                   ),
                 }));
@@ -600,8 +727,24 @@ export class App {
                 return { revoked: true };
               }
               check(req.method === "POST");
+              if (b.expectedVersion !== undefined)
+                check(
+                  s.one(
+                    "select 1 from trusted_players where id=? and version=?",
+                    id,
+                    b.expectedVersion,
+                  ),
+                  "STALE_PLAN",
+                );
               return o.grant(id);
             }
+            check(
+              !sub &&
+                !last &&
+                (id
+                  ? ["PATCH", "DELETE"].includes(req.method)
+                  : req.method === "POST"),
+            );
             if (id) {
               check(b.expectedVersion, "STALE_PLAN");
               if (req.method === "DELETE") {
@@ -799,34 +942,15 @@ export class App {
           }
           if (root === "blockages" && sub === "recheck") {
             const r = g.blocks.find((x) => x.id === id);
+            check(
+              r && r.epoch === b.expectedEpoch && recheckState(r) === "READY",
+              "STALE_PLAN",
+            );
             if (!c.sim) {
-              check(
-                g.connected &&
-                  g.latch === "NONE" &&
-                  r &&
-                  r.epoch === b.expectedEpoch &&
-                  r.scope === "CONTAINER" &&
-                  r.operation === "TRANSFER" &&
-                  r.policy === "AUTO" &&
-                  r.due_ms !== null &&
-                  r.due_ms <= w.now() &&
-                  w.box(r.scope_key).cool <= w.now(),
-                "STALE_PLAN",
-              );
               w.probeRequest = { id: r.id, epoch: r.epoch };
               status = 202;
               return { queued: true, id: r.id };
             }
-            check(
-              c.sim &&
-                r &&
-                r.epoch === b.expectedEpoch &&
-                r.due_ms !== null &&
-                r.due_ms <= w.now() &&
-                r.scope === "CONTAINER" &&
-                r.reason_code === "OPEN_TIMEOUT",
-              "STALE_PLAN",
-            );
             const a = w.box(r.scope_key);
             return enqueue("PROBE", { uid: a.uid, id, epoch: r.epoch });
           }
@@ -860,23 +984,55 @@ export class App {
                 conflicts = 0,
                 permissions = 0,
                 migrations = 0;
-              for (const x of w.inventory()) {
-                const f = w.fields.get(x.variantId);
-                if (!f) continue;
-                const next = classify(x.baseId, f, c, items);
-                if (next.recognition === "CONFLICT") conflicts += x.observed;
-                if (next.movable !== x.movable) permissions += x.observed;
-                if (next.category !== x.category) migrations += x.observed;
-                if (
-                  next.logicalId !== x.logicalId ||
-                  next.effectivePolicy !== x.effectivePolicy ||
-                  next.category !== x.category
-                )
-                  affected += x.observed;
-              }
-              drafts.set(previewId, { items, rev: meta.revision, at: w.now() });
+              const restrictions = new Map<string, number>();
+              for (const a of w.boxes)
+                for (const x of a.slots) {
+                  if (!x) continue;
+                  const f = w.fields.get(x.variantId);
+                  if (!f) {
+                    restrictions.set(
+                      "PENDING",
+                      (restrictions.get("PENDING") ?? 0) + x.count,
+                    );
+                    continue;
+                  }
+                  const next = classify(x.baseId, f, c, items);
+                  if (next.recognition === "CONFLICT") conflicts += x.count;
+                  if (next.movable !== x.movable) permissions += x.count;
+                  if (next.category !== x.category) migrations += x.count;
+                  if (
+                    next.recognition !== x.recognition ||
+                    next.logicalId !== x.logicalId ||
+                    next.effectivePolicy !== x.effectivePolicy ||
+                    next.category !== x.category
+                  ) {
+                    affected += x.count;
+                    if (!next.movable) {
+                      const reason =
+                        next.recognition === "MATCHED"
+                          ? next.effectivePolicy
+                          : next.recognition;
+                      restrictions.set(
+                        reason,
+                        (restrictions.get(reason) ?? 0) + x.count,
+                      );
+                    }
+                  }
+                }
+              for (const [key, d] of drafts)
+                if (w.now() - d.at >= 300000) drafts.delete(key);
+              if (drafts.size >= 32) drafts.delete(drafts.keys().next().value!);
+              drafts.set(previewId, {
+                items,
+                rev: meta.revision,
+                at: w.now(),
+                config: c.version,
+                rules: w.revision,
+              });
               return {
                 previewId,
+                revision: meta.revision,
+                restrictions: Object.fromEntries(restrictions),
                 affected,
                 conflicts,
                 permissions,
@@ -888,13 +1044,16 @@ export class App {
               id === "apply" &&
                 d &&
                 d.rev === meta.revision &&
+                d.config === c.version &&
+                d.rules === w.revision &&
+                w.now() >= d.at &&
                 w.now() - d.at < 300000 &&
                 !w.busy &&
                 !w.bag &&
                 !w.cursor &&
                 g.latch === "NONE" &&
                 !s.one(
-                  "select id from orders where status in ('QUEUED','PICKING','DELIVERING','REVIEW')",
+                  "select id from orders where status in ('WAITING','QUEUED','PICKING','DELIVERING','CANCELLING','REVIEW') union select task_id from transfers where phase not in ('COMPLETED','CANCELLED') union select id from survival_actions where state in ('INTENT','REVIEW') union select task_id from reservations",
                 ),
               "STALE_PLAN",
             );

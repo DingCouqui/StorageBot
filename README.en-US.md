@@ -33,6 +33,22 @@ No .env is required. To create one in PowerShell use `if (!(Test-Path .env)) { C
 - In Unrecognized items copy safe fields to a draft. Edit both names, category, policy and criteria. Preview the entire registry, publish or load a historical version for a new preview. Unknown variants default to read only. Protect entire materials via policy.protectedBaseIds. Never transfer the simulation key demo:item_id into real rules. Recheck and reauthorize after publication. Hot configuration changes support nonstructural simulation changes only.
 - Hunger below 20 schedules eating. Dedicated food comes first. Ordinary food requires both supply.autoResupply and supply.warehouse.enabled. Set a separate allowedFoods list and minRemainingPerFood (default 64). Reserved slots are excluded. Check sources, consumption and reserves in Survival. Live survival requires a separate profile.
 
+### Web overview and administrator checks
+
+The overview counts all observed variants. The map orders containers by X and Z, compressing empty space and grouping floors at the same X and Z. Each button shows the actual XYZ coordinates and verification state. Do not use this schematic for navigation.
+
+- In Blockages, filter by scope, operation, severity or circuit state. Select Resolved for past incidents. Details shows evidence, timestamps and the next step. Request verification schedules a read-only check. A permission denial requires a trusted change. Never test it with a write.
+- In Unrecognized items, choose Create rule, select safe fields and enter both names, a policy and a category. Leave items without safe fields read-only. Use Add to draft and Preview matches to check affected units, conflicts and restrictions. Counts refer to items. A category change does not guarantee a transfer.
+- Drafts survive language changes and automatic refreshes within the current view. Save any work you need before leaving it. Preview again if inventory or configuration changes. Publishing requires confirmation and revokes write authorization. Rolling back loads a previous version as a draft for preview and publication.
+
+### Trusted players and orders
+
+Administrators can search by UUID or add a player under Trusted players. New entries allow web queries only. For pickup, allow orders, an entry channel and at least one delivery mode. Fixed delivery also requires an approved output. Restricting categories without selecting any prevents pickup. Enter expiry times in UTC. Editing permissions or disabling a player revokes existing web grants and cancels or reconciles open orders. Deliver each one-time token privately.
+
+Order details show requested, reserved, in-transit, deposited and outstanding quantities per item. A deposit in a shared container does not establish who collected it. If a task shows fewer receipts than intents, retain the records and reconcile the physical items. The page warns when live updates disconnect and refreshes after reconnection.
+
+With Edge installed, the local test server and proxy running, and the dedicated sorting area and private profile prepared, run npm run test:paper:web. This opens containers, updates local test snapshots and checks the overview and inventory on a temporary read-only website. It grants no item write access.
+
 ## Backup, recovery and upgrade
 
 1. Pause and reconcile cargo and cursor. Stop with Ctrl+C. Run one instance per database. Run `npm run backup`. Protect the resulting data/backup-TIME.sqlite, private configuration and previous release. Never copy just the main database of an active WAL writer. Keep account caches out of backups and Git.

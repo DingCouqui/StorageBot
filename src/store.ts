@@ -81,13 +81,7 @@ export class Store {
           this.run(
             "update runtime_state set grant_binding=null,granted_ms=null",
           );
-          this.run(
-            "update transfers set phase='REVIEW' where phase not in ('COMPLETED','CANCELLED') and exists(select 1 from transfer_steps st where st.task_id=transfers.task_id and st.confirmed_ms is null)",
-          );
-          this.run(
-            "update tasks set status='REVIEW',updated_ms=?,error_code=coalesce(error_code,'ACK_UNKNOWN') where id in (select task_id from transfers where phase='REVIEW')",
-            t,
-          );
+          this.reviewInterrupted(t);
           // A restarted resident must reconcile this transfer before it can accept any new work.
           if (c.mode === "live")
             this.run(
@@ -145,6 +139,34 @@ export class Store {
       this.db.close();
       throw e;
     }
+  }
+  // A disconnect can race the executor's catch block. Preserve allocations,
+  // claims and reservations until physical reconciliation, including on restart.
+  reviewInterrupted(now: number) {
+    return this.tx(() => {
+      const survival = this.run(
+        "update survival_actions set state='REVIEW' where state='INTENT'",
+      ).changes;
+      this.run(
+        "update tasks set status='REVIEW',error_code='SURVIVAL_REVIEW',updated_ms=? where kind='RESTOCK' and status='RUNNING' and id in (select id from survival_actions where state='REVIEW')",
+        now,
+      );
+      this.run(
+        "update transfers set phase='REVIEW' where phase not in ('COMPLETED','CANCELLED','REVIEW') and exists(select 1 from transfer_steps st where st.task_id=transfers.task_id and (st.confirmed_ms is null or st.after_json is null))",
+      );
+      this.run(
+        "update tasks set status='REVIEW',updated_ms=?,error_code=coalesce(error_code,'ACK_UNKNOWN') where status<>'REVIEW' and id in (select task_id from transfers where phase='REVIEW')",
+        now,
+      );
+      this.run(
+        "update orders set status='REVIEW',version=version+1,updated_ms=? where status in ('QUEUED','WAITING','PICKING','DELIVERING','CANCELLING') and id in (select l.order_id from order_lines l join order_allocations h on h.line_id=l.id join transfers t on t.task_id=h.task_id where t.phase='REVIEW')",
+        now,
+      );
+      this.run(
+        "update output_claims set state='REVIEW' where released_ms is null and state<>'REVIEW' and order_id in (select id from orders where status='REVIEW')",
+      );
+      return !!survival || !!this.one("select 1 from transfers where phase='REVIEW' union select 1 from survival_actions where state='REVIEW'");
+    });
   }
   backup(path: string) {
     check(!existsSync(path), "BACKUP_EXISTS");

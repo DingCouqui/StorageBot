@@ -34,9 +34,10 @@ async function start() {
     token: string = admin,
     key: string = randomUUID(),
     language = "en",
+    method = body ? "POST" : "GET",
   ) {
     const res = await fetch(url + "/api/v1/" + path, {
-      method: body ? "POST" : "GET",
+      method,
       headers: {
         Authorization: "Bearer " + token,
         "Idempotency-Key": key,
@@ -141,6 +142,19 @@ it("A59 A61 A62 personal orders and revocation", async () => {
   const o = await api("orders", { ...body, previewId: p.previewId }, a.token);
   expect(o.status).toBe(202);
   expect((await api("orders", undefined, b.token)).data).toEqual([]);
+  expect((await api("orders/" + o.data.id, undefined, b.token)).status).toBe(
+    404,
+  );
+  const own = (await api("orders/" + o.data.id, undefined, a.token)).data;
+  expect(own.lines[0]).toMatchObject({
+    baseId: "minecraft:iron_ingot",
+    requested: 5,
+    reserved: 5,
+    inTransit: 0,
+    delivered: 0,
+    remaining: 5,
+  });
+  expect(own).not.toHaveProperty("owner_key");
   expect(
     (
       await api(
@@ -196,4 +210,189 @@ it("A25 A95 bilingual survey, survival and status keep physical state", async ()
   await app.tick();
   expect((await api("tasks/" + first.data.id)).data.status).toBe("DONE");
   expect(w.db.rows("select * from transfers")).toHaveLength(0);
+});
+
+it("M5 overview counts every observed variant beyond the inventory page limit", async () => {
+  const { api, w } = await start();
+  let n = 0;
+  for (const b of w.boxes) {
+    if (b.id === "FOOD-01") continue;
+    for (let i = 0; i < b.slots.length && n < 205; i++) {
+      b.physical[i] = w.stack("minecraft:paper", 1, { customModelData: ++n });
+    }
+  }
+  w.survey();
+  expect(n).toBe(205);
+  const inventory = await api("inventory?limit=200&expand=variant");
+  expect(inventory.data).toHaveLength(200);
+  expect(inventory.total).toBe(n);
+  const summary = await api("overview");
+  expect(summary.data.totals).toMatchObject({ observed: n, available: 0 });
+  expect(summary.data.boxes).toHaveLength(w.boxes.length);
+  expect(summary.data.boxes[0]).not.toHaveProperty("slots");
+});
+
+it("M5 A36 A44 A48 blockage filters, history, protected recheck and resolved records", async () => {
+  const { w, api, app } = await start();
+  const box = w.box("M1"),
+    g = w.safety;
+  const deny = g.record("CONTAINER", box.uid, "WITHDRAW", "PERMISSION_DENIED");
+  const timeout = g.record("CONTAINER", box.uid, "OPEN", "OPEN_TIMEOUT");
+  const route = (id: string) => "blockages/" + id;
+  const checkPath = route(timeout.id) + "/recheck";
+  const request = { expectedEpoch: timeout.epoch };
+  expect((await api("blockages", undefined, "invalid")).status).toBe(401);
+  const list = await api(
+    "blockages?scope=CONTAINER&operation=WITHDRAW&severity=2&breaker=OPEN",
+  );
+  expect(list.data).toHaveLength(1);
+  expect(list.data[0]).toMatchObject({ target: "M1", recheck: "ON_CHANGE" });
+  expect(
+    (await api(route(deny.id) + "/recheck", { expectedEpoch: deny.epoch }))
+      .status,
+  ).toBe(409);
+  expect((await api(route(timeout.id))).data.recheck).toBe("COOLDOWN");
+  expect((await api(checkPath, request)).status).toBe(409);
+  w.db.run("update blockages set due_ms=0 where id=?", timeout.id);
+  expect((await api(route(timeout.id))).data.recheck).toBe("READY");
+  expect((await api(checkPath, { expectedEpoch: 0 })).status).toBe(409);
+  expect((await api(checkPath, request, undefined, "retry")).status).toBe(202);
+  expect((await api(checkPath, request, undefined, "retry", "zh")).status).toBe(
+    202,
+  );
+  expect(app.queue.length).toBe(1);
+  await app.tick();
+  const first = (await api(route(timeout.id))).data;
+  expect(first.successes).toBe(1);
+  expect(first.history.map((x: { event: string }) => x.event)).toEqual([
+    "PASS",
+    "OPEN",
+  ]);
+  w.db.run("update blockages set due_ms=0 where id=?", timeout.id);
+  expect((await api(checkPath, request)).status).toBe(409);
+  await app.tick();
+  expect((await api("blockages?breaker=CLOSED")).data[0]).toMatchObject({
+    id: timeout.id,
+    recheck: "CLOSED",
+  });
+  expect((await api("blockages")).total).toBe(1);
+  expect(g.allows([box.uid], "WITHDRAW")).toBe(false);
+  expect(w.db.rows("select * from transfer_steps")).toHaveLength(0);
+});
+
+it("M5 A33 A34 preview counts protected matches and cannot publish across reservations or config changes", async () => {
+  const { w, api } = await start();
+  const a = w.box("IN");
+  a.physical[0] = w.stack("minecraft:paper", 3, { customModelData: 42 });
+  w.scan(a);
+  const body = {
+    expectedRuleRevision: 0,
+    items: [
+      {
+        id: "custom:paper_test",
+        baseId: "minecraft:paper",
+        category: null,
+        policy: "READ_ONLY",
+        names: { "zh-CN": "测试纸", "en-US": "Sample paper" },
+        rules: [
+          {
+            id: "match_test",
+            priority: 1,
+            enabled: true,
+            match: { customModelData: 42 },
+          },
+        ],
+      },
+    ],
+  };
+  const preview = async () => (await api("custom-items/preview", body)).data;
+  const publish = (previewId: string) =>
+    api("custom-items/apply", { previewId, expectedRuleRevision: 0 });
+  const first = await preview();
+  expect(first).toMatchObject({
+    affected: 3,
+    restrictions: { READ_ONLY: 3 },
+    permissions: 0,
+  });
+  const original = w.c.version;
+  w.c.version = "changed";
+  expect((await publish(first.previewId)).status).toBe(409);
+  w.c.version = original;
+  const task = (await api("scan", { scope: "all" })).data.id;
+  const second = await preview();
+  w.db.run(
+    "insert into reservations values(?,?,?)",
+    a.uid,
+    task,
+    w.now() + 60000,
+  );
+  expect((await publish(second.previewId)).status).toBe(409);
+  expect(w.revision).toBe(0);
+  expect(w.safety.armed).toBe(true);
+  expect(w.db.rows("select * from rule_history")).toHaveLength(0);
+});
+
+it("M5 A61 A62 trust search, stale edits, expiry and private socket revocation", async () => {
+  const { api, url } = await start();
+  const uuid = randomUUID();
+  const player = {
+    uuid,
+    enabled: true,
+    expires: null,
+    permissions: {
+      channels: ["WEB"],
+      actions: ["QUERY"],
+      modes: [],
+      fixedLabels: [],
+    },
+  };
+  const id = (await api("trusted-players", player)).data.id;
+  const path = "trusted-players/" + id;
+  const patch = (expectedVersion: number, expires: number | null) =>
+    api(
+      path,
+      { ...player, expectedVersion, expires },
+      undefined,
+      undefined,
+      "en",
+      "PATCH",
+    );
+  const grant = (expectedVersion: number) =>
+    api(path + "/grants", { expectedVersion });
+  expect(
+    (await api("trusted-players?q=" + uuid.toUpperCase())).data[0],
+  ).toMatchObject({ id, canGrant: true, version: 1 });
+  expect((await api("trusted-players?q=" + randomUUID())).total).toBe(0);
+  const token = (await grant(1)).data.token;
+  expect((await api("trusted-players/options", undefined, token)).status).toBe(
+    401,
+  );
+  const socket = io(url, {
+    transports: ["websocket"],
+    auth: { token },
+    reconnection: false,
+  });
+  try {
+    await new Promise<void>((resolve) => socket.once("connect", resolve));
+    const disconnect = new Promise<string>((resolve) =>
+      socket.once("disconnect", resolve),
+    );
+    expect((await patch(1, 1)).status).toBe(200);
+    expect(await disconnect).toBe("io server disconnect");
+    expect((await api("orders", undefined, token)).status).toBe(401);
+    expect((await patch(1, null)).status).toBe(409);
+    expect((await grant(1)).status).toBe(409);
+    expect((await grant(2)).status).toBe(403);
+    expect((await api("trusted-players")).data[0]).toMatchObject({
+      canGrant: false,
+      expired: true,
+      version: 2,
+      grants: [],
+    });
+    expect((await patch(2, null)).status).toBe(200);
+    expect((await grant(3)).data.token).toBeTruthy();
+    expect((await api("orders", undefined, token)).status).toBe(401);
+  } finally {
+    socket.close();
+  }
 });

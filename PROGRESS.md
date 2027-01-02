@@ -148,3 +148,35 @@ M6 · README.zh-CN.md、README.en-US.md、.github/workflows/verify.yml、tools/b
 - src/world.ts 让规划和预览等待高优先级目标复核，避免用旧的满箱快照决定分配空箱或转入溢出。同级已核验半堆与其他分类仍可工作。
 - tests/integration/warehouse.test.ts 新增两例。修复前玩家开箱后错误选择 O1，修复后先处理木材，冷却结束并复核后仅补 4 个铁锭。另一例校验同级半堆和预览。
 - 在项目根目录执行 python tools/check_contract.py、npm ci --prefer-offline --no-audit、npm run verify、npm run demo 均通过。沙箱限制回环连接，允许本机连接后完整验证通过。44 项测试（10 + 29 + 5）、构建及五组演示通过。主场景 5 次搬运，剩余计划和在途均为 0。本轮未连服，玩家并发改箱仍待联机复测。
+
+## Paper 26.4.1 · ViaProxy 联机复测
+
+- 使用 npm run test:paper 验证代理连接。两次只读登录均稳定超过 10 秒，受监测动作 0。两次均已正常关闭测试进程。
+- src/adapters/paper-test.ts 增加主背包和快捷栏占用槽号及数量。tsc --noEmit 通过。test:paper:sort 的 observe 入口因 BAG 在开箱前停止。复测发现预留槽有物品，来源未确认，未移动、未消费，未完成五桶复核。Essentials 报告不支持当前服务端版本，插件功能未验。
+
+## M3 / M6 · A79、A81 预留槽与只读盘点
+
+- src/adapters/paper-inventory.ts、paper-sort.ts 和 tests/unit/protocol.test.ts。仅 observe 允许末格有可辨认的原版堆，逐窗比对背包基线，禁止据此授予食物权限。arm 测试仍要求空包。测试覆盖数量、变体、未知物品、运输槽占用及模式隔离。
+- npm run verify 和 npm run demo 通过，45 项测试及五组模拟场景通过。Paper 26.4.1 经 ViaProxy 执行 paper-test 和 paper-sort observe 通过，五桶盘点完成，无下一步计划。未开启实服写入，未测试盘点中途改包。
+
+## M4 · 常驻写入适配与故障矩阵（离线）
+
+- src/adapters/paper-click.ts、mineflayer.ts。收到整窗包时立即保存视图，防止同一批后续更新覆盖证据。发送失败清理监听。阶段切换与首次意图原子提交，检查来源、变体、数量、动作序号与前序回执。补给按前一条确认序号推进。
+- src/store.ts、src/adapters/death.ts。重开与断线时同步隔离未确认任务、订单与输出箱，保留预留。重复死亡回调去重，确认复活后再次死亡保留两次证据。src/adapters/resident.ts、src/survival/index.ts 在补足时结束本轮补给，生存确认必须符合原意图且无未决点击。
+- tests/integration/paper-click.test.ts（12 项）。A10、A12、A13、A15、A19、A41、A42、A55、A98、A100 子项。真实 SQLite，合成窗口更新。验证拆堆、存放、归还、写库失败、连续回包、撤权、断线、换窗、补给回执与禁止重放。
+- tests/integration/resident.test.ts（27 项）。A08、A11–A13、A41–A42、A51–A52、A55、A66–A67、A69–A72、A76、A78、A82、A84、A88–A91 子项。模拟 Mineflayer 与端点，调用实际 Resident、Delivery、DeathRecovery，覆盖固定及动态交付、九个点击逐一拒绝、两处重连、库重开、玩家冷却、改投、取消归还、进食和重生。仓外返回只在合成场景验证。
+- python tools/check_contract.py、npm ci --prefer-offline --no-audit、npm run verify、npm run demo 通过。11 单元、68 集成、5 端到端，共 84 项。五组演示及构建通过。主场景 5 次搬运，剩余计划 0，在途 0。
+- 本轮没有实服写授权，未进行联机写入、主动死亡或真实返回。仍需在获准的 26.4.1 测试仓以低价值物品复测实际协议时序、断线与交付。未认证的协议、特殊物品和无法核验的聊天入口保持禁用。未宣称完整 A01–A100 或生产验收。
+
+## M5 · 全仓总览、阻断复核与未知物品规则
+
+- src/api.ts、web/src/App.vue、web/src/RuleEditor.vue、locales 和双语 README。总览按全仓计数，地图按 X/Z 合并楼层。管理员可筛选当前与已恢复阻断，查看最近 50 条历史与只读复核条件。规则表单支持安全字段、双语名称、五种策略和分类。预览包含件数及受限原因，配置、库存或规则变化后拒绝旧预览，活动预留期间禁止发布。切换身份清理页面私有数据。
+- tests/e2e/api.test.ts 新增三例，覆盖 205 个变体、A33–A34 规则保护和 A36/A44/A48 阻断权限子项。tools/browser.mjs 覆盖 A16/A21–A23/A33 的 Edge 子项，验证语言切换、搜索、订单、筛选、拒绝试写、切换身份、草稿刷新、预览和发布只读规则。
+- python tools/check_contract.py（356 个双语键）、npm ci --prefer-offline --no-audit、npm run verify（11 单元、68 集成、8 端到端，共 87 项，构建及五组演示）、npm run demo、npm run test:browser 通过。主场景 5 次搬运，剩余计划与在途均为 0。Edge 连接模拟仓库，未进行联机写入。可信名单编辑仍为 JSON，实服管理员操作与断网期间的页面体验仍待联调。
+
+## M5 · 可信名单表单、任务回执、订单进度与联机只读网页
+
+- web/src/TrustEditor.vue、web/src/App.vue、src/api.ts 和两份词表。按 UUID 查找，新增默认仅网页查询，支持按通道、模式、固定箱、分类与数量授权、UTC 到期及停用。订单详情展示逐行进度，任务详情展示源、目标和回执。Socket 断线提示并重连重查。中英文 README 已更新。
+- tests/e2e/api.test.ts、tools/browser.mjs 覆盖 A16、A21、A59、A61–A62 子项。旧版本提交返回 409，撤权断开私有订阅，过期玩家不能签发授权。Edge 模拟检查 390 × 844 视口、切换语言保留表单、撤销授权、逐行交付、任务确认和断线期间的库存变化。
+- tests/paper-web.ts、src/adapters/paper-sort.ts、package.json 提供 npm run test:paper:web。本次先 npm run web，使用本机 ViaProxy 连接 Paper 26.4.1，执行 paper-test 和 paper-sort observe --web。五桶只读盘点、中英文总览、库存接口所有在场变体数量一致。测试实例无管理员令牌与调度，背包基线一致，服务正常退出。未进行真实下单、授权写入或搬运。
+- python tools/check_contract.py（411 个双语键）、npm ci --prefer-offline --no-audit、npm run verify（11 单元、68 集成、9 端到端，共 88 项，含构建与五组演示）、npm run demo、npm run test:browser 通过。剩余联机项包括真实授权写入和管理员控制联调。移动布局使用 Edge 窄视口，未使用手机真机。

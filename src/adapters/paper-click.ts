@@ -1,4 +1,3 @@
-import { once } from "node:events";
 import type { Bot } from "mineflayer";
 import type { Store } from "../store.js";
 import { snap, type Box, type World } from "../world.js";
@@ -23,15 +22,68 @@ export async function confirmedPaperLeg(options: {
   inspect: (a: Box) => ReturnType<ClickPort["current"]>;
   valid: () => boolean;
 }) {
-  const { bot, w, db, task, a, take, index, count, signal, inspect, valid } =
-    options;
+  const { bot, w, db, task, a, take, index, count, signal, inspect } = options;
   let seq = options.seq;
   const win = bot.currentWindow,
     cap = a.slots.length;
-  check(win && win.inventoryStart === cap && valid(), "WINDOW_MISMATCH");
+  const valid = () =>
+    !signal.aborted &&
+    !!win &&
+    bot.currentWindow === win &&
+    win.inventoryStart === cap &&
+    options.valid();
+  check(win && valid(), "WINDOW_MISMATCH");
   const transport = options.transport ?? 0;
   check(!take || transport === 0, "CARGO_MISMATCH");
   const bag = cap + (options.restock ? 35 : transport);
+  const source = inspect(a).slots[take ? index : bag];
+  check(source && (take || source.count === count), "CARGO_MISMATCH");
+  const phase = take ? "WITHDRAWING" : "DEPOSITING";
+  const action = take ? "TAKE" : options.returning ? "RETURN" : "PUT";
+  const variant = source.variantId;
+  function recordIntent(data: object) {
+    const first = seq === options.seq;
+    const origin = take || options.returning;
+    const row = db.one("select * from transfers where task_id=?", task);
+    check(
+      row &&
+        row.variant_id === variant &&
+        row.planned === count &&
+        row.deposited === 0 &&
+        row.taken === (take ? 0 : count) &&
+        row.phase === (first ? (take ? "PLANNED" : "IN_TRANSIT") : phase) &&
+        (origin ? row.src : row.dst) === a.uid &&
+        (origin ? row.src_slot : row.dst_slot) === index,
+      "STALE_PLAN",
+    );
+    if (first) {
+      const steps = db.rows(
+        "select seq,action,confirmed_ms,after_json from transfer_steps where task_id=? order by seq",
+        task,
+      );
+      check(
+        (take ? seq === 0 : seq >= 2) &&
+          steps.length === seq &&
+          steps.every(
+            (step, i) =>
+              step.seq === i + 1 &&
+              step.action === "TAKE" &&
+              step.confirmed_ms != null &&
+              step.after_json,
+          ),
+        "ACK_UNKNOWN",
+      );
+      db.run("update transfers set phase=? where task_id=?", phase, task);
+    }
+    db.run(
+      "insert into transfer_steps values(?,?,?,?,null,?,null)",
+      task,
+      ++seq,
+      action,
+      w.now(),
+      JSON.stringify(data),
+    );
+  }
   const port: ClickPort = {
     current: () => inspect(a),
     valid,
@@ -40,7 +92,11 @@ export async function confirmedPaperLeg(options: {
       if (options.restock) {
         check(
           db.run(
-            "update survival_actions set before_json=json_set(before_json,'$.pending',json(?)) where id=? and state='INTENT' and json_extract(before_json,'$.pending') is null",
+            `update survival_actions set before_json=json_set(before_json,'$.pending',json(?))
+             where id=? and state='INTENT' and kind='RESTOCK' and variant_id=? and planned=?
+             and json_extract(before_json,'$.containerId')=? and json_extract(before_json,'$.slot')=?
+             and json_extract(before_json,'$.pending') is null
+             and coalesce(json_extract(before_json,'$.receipt.seq'),0)=?`,
             JSON.stringify({
               seq: ++seq,
               slot,
@@ -49,17 +105,17 @@ export async function confirmedPaperLeg(options: {
               cursor,
             }),
             task,
+            variant,
+            count,
+            a.uid,
+            index,
+            seq - 1,
           ).changes === 1,
         );
         return;
       }
-      db.run(
-        "insert into transfer_steps values(?,?,?,?,null,?,null)",
-        task,
-        ++seq,
-        take ? "TAKE" : options.returning ? "RETURN" : "PUT",
-        w.now(),
-        JSON.stringify({
+      db.tx(() =>
+        recordIntent({
           slot,
           button,
           before: inspect(a),
@@ -68,16 +124,37 @@ export async function confirmedPaperLeg(options: {
         }),
       );
     },
-    async serverObservation(signal) {
-      const [p] = await once(bot._client, "window_items", { signal });
-      check(
-        p.windowId === win.id &&
-          p.items.length === cap + 36 &&
-          p.carriedItem !== undefined &&
-          valid(),
-        "ACK_UNKNOWN",
-      );
-      return structuredClone(inspect(a));
+    serverObservation(signal) {
+      return new Promise((resolve, reject) => {
+        const abort = () => {
+          bot._client.off("window_items", receive);
+          reject(signal.reason);
+        };
+        // Mineflayer synchronously applies this packet first. Snapshot it before
+        // a second packet in the same network read can replace the evidence.
+        const receive = (p: {
+          windowId: number;
+          items: unknown[];
+          carriedItem?: unknown;
+        }) => {
+          signal.removeEventListener("abort", abort);
+          try {
+            check(
+              p.windowId === win.id &&
+                p.items.length === cap + 36 &&
+                p.carriedItem !== undefined &&
+                valid(),
+              "ACK_UNKNOWN",
+            );
+            resolve(structuredClone(inspect(a)));
+          } catch (error) {
+            reject(error);
+          }
+        };
+        signal.throwIfAborted();
+        bot._client.once("window_items", receive);
+        signal.addEventListener("abort", abort, { once: true });
+      });
     },
     async clickWindow(slot, mouseButton, mode) {
       check(
@@ -119,12 +196,6 @@ export async function confirmedPaperLeg(options: {
       );
     },
   };
-  if (!options.restock)
-    db.run(
-      "update transfers set phase=? where task_id=?",
-      take ? "WITHDRAWING" : "DEPOSITING",
-      task,
-    );
   await exact(
     port,
     cap,

@@ -1,5 +1,7 @@
 # StorageBot · 开发 Agent 执行入口
 
+后续联机测试固定使用 Paper 26.4.1 和 ViaProxy，按 src/adapters/paper-endpoint.ts 校验测试环境。先运行 npm run test:paper 核验连接。仅使用本机离线测试身份，需要登录时先告知用户。默认模拟和实服写入授权条件不变。
+
 你负责在此目录从零实现 StorageBot。项目名固定为 **StorageBot**，npm 包名用 `storagebot`，私有包。当前交付物是实现规格、初始 SQL 和验收样例。先读 `DESIGN.md` 全文，再检查 `config/`、`db/`、`acceptance/` 和现有代码。以本目录为独立项目根。不要修改同名的第三方 StorageBot 或父目录里的参考仓库，不复制第三方项目代码。
 
 ## 直接开始

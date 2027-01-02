@@ -9,6 +9,7 @@ import { World, keys, snap, same, type Box, type Move } from "../world.js";
 import { capacity, type Stack } from "../items/index.js";
 import { coords, fields } from "./mineflayer.js";
 import { testEndpoint } from "./paper-endpoint.js";
+import { inventoryGuard } from "./paper-inventory.js";
 import { confirmedPaperLeg } from "./paper-click.js";
 
 const profile = "paper-sort-2641";
@@ -120,6 +121,20 @@ async function main() {
       );
     check(!near(), "PLAYER_ACTIVE");
   };
+  const inventory = () =>
+    bot.inventory.slots.slice(9, 45).map((item, i) =>
+      item
+        ? w.stack(
+            "minecraft:" + item.name,
+            item.count,
+            fields(item),
+            item.stackSize,
+            "inventory:" + (9 + i),
+            bot.version,
+          )
+        : null,
+    );
+  let verifyInventory: ReturnType<typeof inventoryGuard>;
   const inspect = (a: Box) => {
     const win = bot.currentWindow;
     check(
@@ -145,6 +160,7 @@ async function main() {
   };
   async function open(a: Box, cargo: Stack | null) {
     guard();
+    if (!live) verifyInventory(inventory());
     check(
       !bot.currentWindow &&
         !a.active &&
@@ -169,11 +185,13 @@ async function main() {
       "WINDOW_MISMATCH",
     );
     const view = inspect(a);
-    check(
-      !view.cursor &&
-        same(view.slots.slice(27), [cargo, ...Array(35).fill(null)]),
-      "CARGO",
-    );
+    check(!view.cursor, "CARGO");
+    if (live)
+      check(same(view.slots.slice(27), [cargo, ...Array(35).fill(null)]), "CARGO");
+    else {
+      check(!cargo, "CARGO");
+      verifyInventory(view.slots.slice(27));
+    }
     return { win, slots: view.slots.slice(0, 27) };
   }
   async function scan(
@@ -187,6 +205,10 @@ async function main() {
     check(w.scan(a, seq, task), "STALE_READ");
     win.close();
     await delay(320);
+    if (!live) {
+      guard();
+      verifyInventory(inventory());
+    }
   }
   const describe = (a: Box) => ({
     box: a.id,
@@ -476,8 +498,14 @@ async function main() {
     g.connected = true;
     await delay(2500);
     guard();
-    check(!bot.inventory.slots.slice(9, 45).some(Boolean), "BAG");
+    verifyInventory = inventoryGuard(inventory(), live);
     await survey();
+    if (action === "observe" && id === "--web") {
+      const { checkPaperWeb } = await import("../../tests/paper-web.js");
+      await checkPaperWeb(w);
+      guard();
+      verifyInventory(inventory());
+    }
     if (live) {
       armed = authorized() && c.mode === "live";
       const stages =

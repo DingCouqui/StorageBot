@@ -108,6 +108,11 @@ async function probe() {
             dimension: bot.game.dimension,
             health: bot.health,
             food: bot.food,
+            occupiedSlots: bot.inventory.slots.flatMap((item, slot) =>
+              item && slot >= 9 && slot < 45
+                ? [{ slot, count: item.count }]
+                : [],
+            ),
             stableMs: Date.now() - stable,
             actions,
           }),
