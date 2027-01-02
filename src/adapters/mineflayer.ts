@@ -1,4 +1,8 @@
-import { DeathRecovery } from "./death.js";
+import {
+  DeathRecovery,
+  type CargoInspection,
+  type ResumeTicket,
+} from "./death.js";
 import { Topology } from "./topology.js";
 import mineflayer, { type Bot } from "mineflayer";
 import { Vec3 } from "vec3";
@@ -333,12 +337,14 @@ export class Observer {
       this.safe(bot),
     );
     let run = 0;
-    const runLoop = () => {
+    const runLoop = (ticket?: ResumeTicket) => {
       const token = ++run,
         live = () => current() && token === run && !death.active;
-      this.loop(bot, live).catch(() => {
-        if (live()) stop();
-      });
+      this.loop(bot, live, undefined, ticket, () => death.sample(true)).catch(
+        () => {
+          if (live()) stop();
+        },
+      );
     };
     const stop = () => {
       bot.clearControlStates();
@@ -417,17 +423,22 @@ export class Observer {
       this.session?.finish(true);
       this.session = undefined;
       death
-        .recover(grant, resume)
+        .recover(grant, resume, (proof) => this.loop(bot, proof.valid, proof))
         .then((ok) => {
           if (ok && current()) {
             this.nextDiscovery = w.now();
-            runLoop();
+            runLoop(ok.ticket);
           }
         })
         .catch(stop);
     });
     bot.on("forcedMove", () => {
-      if (!current() || !spawned || !(g.armed || g.intent)) return;
+      if (
+        !current() ||
+        !spawned ||
+        !(g.armed || g.intent || w.resident?.awaitingDeathSurvey)
+      )
+        return;
       bot.clearControlStates();
       g.stop("PAUSE");
       for (const a of w.boxes) a.ok = false;
@@ -535,18 +546,30 @@ export class Observer {
       )
     );
   }
-  async loop(bot: Bot, current: () => boolean) {
+  async loop(
+    bot: Bot,
+    current: () => boolean,
+    proof?: CargoInspection,
+    ticket?: ResumeTicket,
+    recordLeg?: () => void,
+  ) {
     const w = this.w,
       g = w.safety,
       wh = w.c.warehouse;
     const manualRead = () =>
-      g.latch === "REVIEW" &&
-      !!w.manual &&
-      w.manual.epoch === g.epoch &&
-      w.busy &&
-      w.manual.expires > w.now() &&
-      !g.armed &&
-      !g.intent;
+      (!!proof &&
+        current() &&
+        w.busy &&
+        !g.armed &&
+        !g.intent &&
+        g.latch === "REVIEW") ||
+      (g.latch === "REVIEW" &&
+        !!w.manual &&
+        w.manual.epoch === g.epoch &&
+        w.busy &&
+        w.manual.expires > w.now() &&
+        !g.armed &&
+        !g.intent);
     const guard = (food = false) => {
       if (
         !current() ||
@@ -605,7 +628,11 @@ export class Observer {
     };
     const navigation = new Navigation(bot, wh, floor, guard);
     const connection = new AbortController();
-    bot.once("end", () => connection.abort());
+    const abort = () => connection.abort();
+    bot.once("end", abort);
+    connection.signal.addEventListener("abort", () => bot.off("end", abort), {
+      once: true,
+    });
     const localBlock = (a: Box) =>
       g.blocks.find(
         (b) =>
@@ -620,7 +647,7 @@ export class Observer {
     let probing = "";
     const visit: Visit = async (a, force, action, task = null, expected) => {
       guard();
-      if (!manualRead() && a.uid !== probing && localBlock(a)) {
+      if ((proof || !manualRead()) && a.uid !== probing && localBlock(a)) {
         if (a.active && !nearby(a)) w.event(a, false);
         return false;
       }
@@ -793,6 +820,8 @@ export class Observer {
     };
     const resident = new Resident(w, bot, this.env, {
       life: this.life,
+      ticket,
+      recordLeg,
       visit,
       cost: (a) =>
         navigation.route(new Vec3(...a.at).offset(0.5, 0.5, 0.5)).length ||
@@ -812,6 +841,17 @@ export class Observer {
         );
       },
     });
+    if (proof) {
+      try {
+        await resident.bind();
+        guard();
+        await resident.inspectCargo(proof);
+      } finally {
+        connection.abort();
+        if (current()) bot.clearControlStates();
+      }
+      return;
+    }
     w.resident = resident;
     await resident.bind();
     if (!current()) return;

@@ -1,3 +1,4 @@
+import type { CargoInspection, ResumeTicket } from "./death.js";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Survival } from "../survival/index.js";
 import { Delivery, type Shipment } from "./delivery.js";
@@ -27,6 +28,8 @@ export type Visit = (
   expected?: ReturnType<typeof snap>,
 ) => Promise<boolean>;
 type Port = {
+  ticket?: ResumeTicket;
+  recordLeg?: () => void;
   life: Survival;
   cost: (a: Box) => number;
   visit: Visit;
@@ -45,6 +48,7 @@ type Payload = {
   destinationGeneration: number;
   cargo: Stack;
   reserve?: Stack | null;
+  recoveredSlot?: number;
 };
 type Baseline = {
   src: ReturnType<typeof snap>;
@@ -71,11 +75,13 @@ type Row = {
 const driver = "resident-paper-2641-v1";
 const equal = (a: unknown, b: unknown) =>
   JSON.stringify(a) === JSON.stringify(b);
-const one = (x: Stack | null, reserve: Stack | null = null) => [
-  x,
-  ...Array(34).fill(null),
-  reserve,
-];
+const one = (x: Stack | null, reserve: Stack | null = null, slot = 0) => {
+  check(Number.isInteger(slot) && slot >= 0 && slot < 27, "CARGO_MISMATCH");
+  const items = Array(36).fill(null);
+  items[slot] = x;
+  items[35] = reserve;
+  return items;
+};
 const pendingSQL =
   "select t.*,j.payload_json,j.config_version,j.error_code from transfers t join tasks j on j.id=t.task_id where t.phase not in ('COMPLETED','CANCELLED')";
 export class Resident {
@@ -88,6 +94,7 @@ export class Resident {
   private qualified = false;
   private epoch = -1;
   private verifiedCargo = "";
+  private transport = 0;
   private retryAt = 0;
   private lease?: ReturnType<typeof setInterval>;
   constructor(
@@ -212,7 +219,7 @@ export class Resident {
         bot.inventory.slots
           .slice(9, 45)
           .map((s, i) => this.stack(s, "inv:" + i)),
-        one(x, reserve),
+        one(x, reserve, this.transport),
       )
     );
   }
@@ -220,7 +227,10 @@ export class Resident {
     const view = this.inspect(a);
     check(
       !view.cursor &&
-        same(view.slots.slice(a.slots.length), one(x, reserve)) &&
+        same(
+          view.slots.slice(a.slots.length),
+          one(x, reserve, this.transport),
+        ) &&
         same(view.slots.slice(0, a.slots.length), a.slots),
       "CARGO_MISMATCH",
     );
@@ -253,6 +263,34 @@ export class Resident {
         return;
     }
     this.qualified = complete;
+    // A death ticket is local to one connection and its first full survey.
+    const ticket = this.port.ticket;
+    if (ticket) {
+      this.port.ticket = undefined;
+      const pending = this.row();
+      if (
+        complete &&
+        ticket.grant === this.identity &&
+        ticket.epoch === this.g.epoch &&
+        !this.g.blocks.length &&
+        !this.g.intent &&
+        !this.g.armed &&
+        this.bot.food === 20 &&
+        this.bot.health >= 18 &&
+        ticket.task === pending?.task_id
+      ) {
+        if (pending && pending.phase === "IN_TRANSIT") {
+          const p: Payload = JSON.parse(pending.payload_json);
+          check(
+            p.recoveredSlot !== undefined && p.binding === this.identity,
+            "BINDING",
+          );
+          this.transport = p.recoveredSlot;
+          this.verifiedCargo = pending.task_id;
+        }
+        if (this.ready()) this.arm();
+      }
+    }
     if (!this.qualified) this.g.armed = false;
     if (this.qualified && this.g.intent && !this.g.armed && this.ready())
       this.arm();
@@ -316,6 +354,9 @@ export class Resident {
   }
   ready() {
     return !this.w.busy && this.readyForResume();
+  }
+  get awaitingDeathSurvey() {
+    return !!this.port.ticket;
   }
   resumeDeath = false;
   arm(resumeDeath = false) {
@@ -507,6 +548,7 @@ export class Resident {
       a: target,
       take,
       returning,
+      transport: this.transport,
       index: take || returning ? i : j,
       count: x.count,
       signal: this.port.signal,
@@ -518,10 +560,11 @@ export class Resident {
     check(
       same(
         view.slots.slice(target.slots.length),
-        one(take ? x : null, this.life.reserve),
+        one(take ? x : null, this.life.reserve, this.transport),
       ),
       "CARGO_MISMATCH",
     );
+    this.port.recordLeg?.();
   }
 
   private async begin(m: Move) {
@@ -701,6 +744,7 @@ export class Resident {
       box.category = x.category;
     this.w.bag = null;
     this.verifiedCargo = "";
+    this.transport = 0;
   }
   // A different destination is reserved only after an independent read with the cargo still in hand.
   private async redirect(r: Row, p: Payload, base: Baseline, a: Box, b: Box) {
@@ -946,7 +990,28 @@ export class Resident {
     });
     if (!opened) this.wait(r.task_id, "SOURCE_UNAVAILABLE");
   }
-  private async reconcile(r: Row) {
+  async inspectCargo(proof: CargoInspection) {
+    const r = this.row();
+    check(
+      r &&
+        r.task_id === proof.task &&
+        proof.valid() &&
+        this.identity === proof.grant &&
+        this.g.latch === "REVIEW" &&
+        !this.g.armed &&
+        !this.g.intent &&
+        this.w.busy &&
+        this.db.one(
+          "select 1 from tasks where id=? and kind='TRANSFER' and status in ('RUNNING','WAITING')",
+          proof.task,
+        ),
+      "BINDING",
+    );
+    this.shipment = JSON.parse(r.payload_json).shipment;
+    this.transport = proof.slot;
+    await this.reconcile(r, proof);
+  }
+  private async reconcile(r: Row, proof?: CargoInspection) {
     const s = this.db,
       w = this.w,
       task = r.task_id;
@@ -986,6 +1051,7 @@ export class Resident {
       task,
     );
     if (!steps.length) {
+      check(!proof && p.recoveredSlot === undefined, "ACK_UNKNOWN");
       check(!r.taken && !r.deposited && this.inventory(null), "CARGO_MISMATCH");
       this.finish(r, false);
       return;
@@ -1027,6 +1093,132 @@ export class Resident {
           ]),
         "ACK_UNKNOWN",
       );
+    }
+    if (proof) {
+      // This path can only examine existing receipts. No item clicks or order planning.
+      check(
+        !r.deposited &&
+          (!returned || a !== b) &&
+          (put
+            ? r.phase === "DEPOSITING" && r.taken === n
+            : (r.phase === "WITHDRAWING" && r.taken === 0) ||
+              (r.phase === "IN_TRANSIT" && r.taken === n)),
+        "ACCOUNTING",
+      );
+      const expected = new Map<Box, Baseline["src"]>([
+        [a, returned ? base.src : left],
+        [b, put && !returned ? right : a === b ? left : base.dst],
+      ]);
+      const stable = () =>
+        proof.valid() &&
+        this.inventory(cargo) &&
+        !this.windowOpen &&
+        [...expected].every(
+          ([box, slots]) =>
+            w.fresh(box) &&
+            !this.port.nearby(box) &&
+            this.port.topology(box) &&
+            equal(snap(box.slots), slots),
+        );
+      check(this.inventory(cargo) && !this.windowOpen, "CARGO_MISMATCH");
+      const dirty = new Map(
+        [...expected.keys()].map((box) => [box, box.dirty]),
+      );
+      for (let pass = 0; pass < 2; pass++) {
+        for (const [box, slots] of expected) {
+          this.safe(true);
+          check(
+            !this.port.nearby(box) &&
+              this.port.topology(box) &&
+              this.inventory(cargo),
+            "SITE_CHANGED",
+          );
+          check(
+            await this.port.visit(
+              box,
+              true,
+              async () => this.openInventory(box, cargo),
+              task,
+              slots,
+            ),
+            "SITE_UNAVAILABLE",
+          );
+          check(
+            equal(snap(box.slots), slots) && this.inventory(cargo),
+            box === a ? "SOURCE_CHANGED" : "DESTINATION_CHANGED",
+          );
+        }
+        check(stable(), "SITE_CHANGED");
+      }
+      this.safe(true);
+      proof.finalize = () => {
+        check(
+          stable() &&
+            [...dirty].every(([box, d]) => box.dirty === d) &&
+            equal(this.row(), r) &&
+            equal(
+              steps,
+              s.rows(
+                "select seq,action,confirmed_ms,after_json from transfer_steps where task_id=? order by seq",
+                task,
+              ),
+            ),
+          "SITE_CHANGED",
+        );
+        const claims = s.rows("select container_id,task_id from reservations");
+        check(
+          claims.length === expected.size &&
+            claims.every(
+              (q) =>
+                q.task_id === task &&
+                (q.container_id === a.uid || q.container_id === b.uid),
+            ),
+          "LEASE",
+        );
+        if (p.shipment)
+          check(
+            this.delivery.matches(p.shipment, task, a, b, i, j, x.variantId, n),
+            "ORDER_CHANGED",
+          );
+        if (put) {
+          this.finish(r, !returned, b, x);
+          if (returned)
+            s.run(
+              "update tasks set status='FAILED',error_code='RETURNED' where id=?",
+              task,
+            );
+          return { outcome: returned ? "RETURNED" : "COMPLETED", quantity: n };
+        }
+        check(
+          this.permitted(a, i, x, "WITHDRAW") &&
+            this.permitted(b, j, x, "DEPOSIT") &&
+            capacity(x, b.slots[j]) >= n &&
+            (!p.shipment || this.delivery.permitted(p.shipment.order)),
+          "DESTINATION_CHANGED",
+        );
+        check(
+          s.run(
+            "update transfers set taken=planned,phase='IN_TRANSIT' where task_id=? and deposited=0",
+            task,
+          ).changes === 1,
+          "ACCOUNTING",
+        );
+        if (p.shipment) this.delivery.taken(p.shipment, task);
+        s.run(
+          "update tasks set status='WAITING',recovery_state='WAITING_RECOVERY',error_code='ARM_REQUIRED',payload_json=?,updated_ms=? where id=?",
+          JSON.stringify({ ...p, recoveredSlot: proof.slot }),
+          w.now(),
+          task,
+        );
+        s.run(
+          "update reservations set expires_ms=? where task_id=?",
+          w.now() + w.c.timing.reservationMs,
+          task,
+        );
+        w.bag = x;
+        return { outcome: "IN_TRANSIT", quantity: n };
+      };
+      return;
     }
     for (const box of new Set([a, b])) {
       if (this.port.nearby(box)) {
@@ -1118,6 +1310,7 @@ export class Resident {
       return;
     }
     if (p.shipment && !this.delivery.permitted(p.shipment.order)) {
+      check(p.recoveredSlot === undefined, "ORDER_CHANGED");
       await this.returnToSource(r, a, b, x, left, taken);
       return;
     }
@@ -1133,6 +1326,7 @@ export class Resident {
       }
       if (a === b) check(equal(snap(a.slots), left), "SOURCE_CHANGED");
       const changed = !equal(snap(b.slots), a === b ? left : base.dst);
+      if (p.recoveredSlot !== undefined) check(!changed, "DESTINATION_CHANGED");
       if (p.shipment) check(!changed, "OUTPUT_CHANGED");
       if (changed) {
         if (b.role === "STORAGE" && !b.category && b.slots.some(Boolean)) {
@@ -1174,6 +1368,7 @@ export class Resident {
       });
       await this.leg(task, a, b, i, j, x, false, taken);
     });
+    if (p.recoveredSlot !== undefined) check(!full, "DESTINATION_CHANGED");
     if (!opened) this.wait(task, "DESTINATION_UNAVAILABLE");
     else if (full && p.shipment) this.wait(task, "OUTPUT_BLOCKED");
     else if (full && !(await this.redirect(r, p, base, a, b)))
@@ -1601,6 +1796,9 @@ export class Resident {
     w.busy = true;
     try {
       const pending = this.row();
+      this.transport = pending
+        ? (JSON.parse(pending.payload_json).recoveredSlot ?? 0)
+        : 0;
       if (await this.feed(pending)) return;
       this.shipment = pending
         ? JSON.parse(pending.payload_json).shipment

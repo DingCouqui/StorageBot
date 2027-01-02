@@ -480,7 +480,13 @@ export class App {
               return id === "deaths"
                 ? list(
                     s.rows(
-                      "select epoch,died_ms,phase,reason from death_cases order by epoch desc",
+                      `select epoch,died_ms,phase,reason,
+                      json_extract(after_json,'$.recovery.outcome') as outcome,
+                      json_extract(after_json,'$.recovery.quantity') as quantity,
+                      json_extract(after_json,'$.recovery.slot') as cargoSlot,
+                      coalesce((select sum(json_extract(value,'$.qty')) from json_each(death_cases.after_json,'$.changes')
+                        where json_extract(value,'$.state')='UNACCOUNTED'),json_extract(after_json,'$.unaccounted')) as missing
+                      from death_cases order by epoch desc`,
                     ),
                   )
                 : send({

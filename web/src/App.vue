@@ -340,7 +340,16 @@ const cols = computed(
       tasks: ["kind", "status", "phase", "planned", "taken", "deposited"],
       orders: ["target", "mode", "status", "version"],
       blockages: ["scope", "operation", "reason_code", "policy", "due_ms"],
-      survival: ["epoch", "phase", "reason", "died_ms"],
+      survival: [
+        "epoch",
+        "phase",
+        "outcome",
+        "quantity",
+        "cargoSlot",
+        "missing",
+        "reason",
+        "died_ms",
+      ],
       "trusted-players": ["player_uuid", "enabled", "version", "expires_ms"],
     })[tab.value] || [],
 );

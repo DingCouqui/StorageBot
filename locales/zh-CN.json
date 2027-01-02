@@ -111,6 +111,18 @@
     "review": "需核对订单"
   },
   "survival": {
+    "IN_TRANSIT": "在途已核实",
+    "COMPLETED": "已确认存入",
+    "RETURNED": "已确认退回",
+    "CARGO_MISMATCH": "运输槽不一致",
+    "SOURCE_CHANGED": "源箱发生变化",
+    "DESTINATION_CHANGED": "目标箱发生变化",
+    "SITE_CHANGED": "复核期间现场变化",
+    "SITE_UNAVAILABLE": "无法复读容器",
+    "NO_BASELINE": "缺少死亡前快照",
+    "ACK_UNKNOWN": "点击回执不完整",
+    "ORDER_CHANGED": "取货订单发生变化",
+    "INTERRUPTED": "核验中断",
     "resumeDeath": "本次授权是否允许死亡后自动复工？仅在同一连接、物品核对一致且重新完成全仓扫描后生效。取消则只授权当前工作。",
     "SURVIVAL_NOT_CONFIGURED": "未配置生存管理",
     "FOOD_REQUIRED": "缺粮或进食已关闭",
@@ -150,6 +162,10 @@
     "source": "补给来源"
   },
   "ui": {
+    "epoch": "事故序号",
+    "outcome": "死亡后核对结果",
+    "cargoSlot": "背包槽位编号",
+    "missing": "待核对件数",
     "help": "命令  · npm run check:config / db:migrate / demo / dev / backup · order create iron_ingot 5 dynamic · order list/show/cancel · trust list/add/update/disable/remove/grant · pause/resume/arm/stop",
     "valid": "配置有效",
     "started": "本机仓库服务",

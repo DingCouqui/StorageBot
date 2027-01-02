@@ -111,6 +111,18 @@
     "review": "Order needs review"
   },
   "survival": {
+    "IN_TRANSIT": "Cargo verified",
+    "COMPLETED": "Deposit confirmed",
+    "RETURNED": "Return confirmed",
+    "CARGO_MISMATCH": "Cargo mismatch",
+    "SOURCE_CHANGED": "Source changed",
+    "DESTINATION_CHANGED": "Destination changed",
+    "SITE_CHANGED": "Site changed during verification",
+    "SITE_UNAVAILABLE": "Container unavailable",
+    "NO_BASELINE": "Missing pre-death snapshot",
+    "ACK_UNKNOWN": "Incomplete click receipts",
+    "ORDER_CHANGED": "Order changed",
+    "INTERRUPTED": "Verification interrupted",
     "resumeDeath": "Allow automatic resumption after death for this grant? Requires the same connection, matching inventory and a fresh survey. Cancel to authorize current work only.",
     "SURVIVAL_NOT_CONFIGURED": "Survival profile missing",
     "FOOD_REQUIRED": "Food needed or eating disabled",
@@ -150,6 +162,10 @@
     "source": "Supply source"
   },
   "ui": {
+    "epoch": "Incident",
+    "outcome": "Post-death finding",
+    "cargoSlot": "Inventory slot ID",
+    "missing": "Unaccounted units",
     "help": " StorageBot commands · npm run check:config / db:migrate / demo / dev / backup · order create iron_ingot 5 dynamic · order list/show/cancel · trust list/add/update/disable/remove/grant · pause/resume/arm/stop",
     "valid": "Configuration valid",
     "started": "Local warehouse service",

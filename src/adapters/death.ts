@@ -63,6 +63,45 @@ function difference(before: Snapshot, after: Snapshot) {
     }));
 }
 
+// The inspector can read both ends under the death lock. Only the synchronous
+// finalizer may post accounting, in the same transaction as VERIFIED.
+export type ResumeTicket = { epoch: number; grant: string; task?: string };
+export type CargoInspection = {
+  task: string;
+  grant: string;
+  slot: number;
+  valid: () => boolean;
+  finalize?: () => { outcome: string; quantity: number };
+};
+
+function locate(
+  before: Snapshot,
+  after: Snapshot,
+  transfer?: Record<string, any>,
+) {
+  const main = (s: Snapshot) => s.slots.slice(9, 36);
+  const old = main(before),
+    now = main(after);
+  const fixed = (s: Snapshot) => [...s.slots.slice(0, 9), ...s.slots.slice(36)];
+  check(
+    JSON.stringify(fixed(before)) === JSON.stringify(fixed(after)),
+    "INVENTORY_CHANGED",
+  );
+  if (!transfer) {
+    check(JSON.stringify(old) === JSON.stringify(now), "INVENTORY_CHANGED");
+    return 0;
+  }
+  const target = [transfer.variant_id, transfer.planned];
+  const exact = (x: typeof old) => x.filter(Boolean);
+  check(
+    JSON.stringify(exact(old)) === JSON.stringify(exact(now)) &&
+      (!exact(now).length ||
+        JSON.stringify(exact(now)) === JSON.stringify([target])),
+    "CARGO_MISMATCH",
+  );
+  return Math.max(0, now.findIndex(Boolean));
+}
+
 // One instance per connection. Only a fresh server inventory can establish a baseline.
 export class DeathRecovery {
   private last?: Snapshot;
@@ -87,19 +126,41 @@ export class DeathRecovery {
       )
         this.synced = true;
     });
+
+    b.on("forcedMove", () => {
+      if (
+        this.current() &&
+        this.active &&
+        w.db.one(
+          "select 1 from death_cases where id=? and phase='RECONCILING'",
+          this.id,
+        )
+      )
+        w.safety.stop("REVIEW");
+    });
     b.on("respawn", () => {
       if (this.active) {
+        if (
+          this.current() &&
+          this.respawned &&
+          w.db.one(
+            "select 1 from death_cases where id=? and phase='RECONCILING'",
+            this.id,
+          )
+        )
+          w.safety.stop("REVIEW");
+        this.spawned = false;
         this.respawned = true;
         this.synced = false;
       }
     });
   }
-  sample() {
+  sample(confirmedLeg = false) {
     if (
       !this.active &&
       this.synced &&
       this.b.health > 0 &&
-      this.w.now() - (this.last?.at ?? 0) >= 200
+      (confirmedLeg || this.w.now() - (this.last?.at ?? 0) >= 200)
     )
       this.last = capture(this.w, this.b);
   }
@@ -110,14 +171,33 @@ export class DeathRecovery {
   }
   fail(reason: string) {
     if (this.id)
-      this.w.db.run(
-        "update death_cases set phase='REVIEW',reason=? where id=? and phase not in ('VERIFIED','CLOSED','REVIEW')",
-        reason,
-        this.id,
-      );
+      this.w.db.tx(() => {
+        const s = this.w.db;
+        const changed = s.run(
+          "update death_cases set phase='REVIEW',reason=? where id=? and phase not in ('VERIFIED','CLOSED','REVIEW')",
+          reason,
+          this.id,
+        ).changes;
+        if (changed) {
+          s.run(
+            "update tasks set status='REVIEW',error_code=?,updated_ms=? where id=(select task_id from death_cases where id=?) and status in ('RUNNING','WAITING')",
+            reason,
+            this.w.now(),
+            this.id,
+          );
+          s.run(
+            "update transfers set phase='REVIEW' where task_id=(select task_id from death_cases where id=?) and phase not in ('COMPLETED','CANCELLED')",
+            this.id,
+          );
+        }
+      });
     this.life.block = reason;
   }
-  async recover(grant: string, resume: boolean) {
+  async recover(
+    grant: string,
+    resume: boolean,
+    inspect: (proof: CargoInspection) => Promise<void>,
+  ) {
     const { w, b, life } = this,
       g = w.safety,
       s = w.db,
@@ -148,6 +228,12 @@ export class DeathRecovery {
       task,
       transfer,
       step,
+      shipment:
+        transfer &&
+        s.one(
+          "select json_extract(payload_json,'$.shipment') link from tasks where id=?",
+          transfer.task_id,
+        )?.link,
       reserve: snap([life.reserve]),
       origin: life.origin,
       bag: snap([w.bag]),
@@ -271,6 +357,51 @@ export class DeathRecovery {
       s.run("update death_cases set phase='RECONCILING' where id=?", id);
       const after = capture(w, b),
         changes = prior ? difference(prior, after) : [];
+      // A death inventory clear may precede the health packet. Do not
+      // silently downgrade an established in-transit obligation to empty.
+      const receipt =
+        step?.action === "TAKE" && step.confirmed_ms != null
+          ? JSON.parse(
+              s.one(
+                "select after_json from transfer_steps where task_id=? and seq=?",
+                transfer.task_id,
+                step.seq,
+              ).after_json ?? "null",
+            )
+          : null;
+      const taken = receipt?.slots?.at(-36);
+      if (
+        (transfer?.phase === "IN_TRANSIT" ||
+          transfer?.phase === "WITHDRAWING") &&
+        receipt &&
+        !receipt.cursor &&
+        taken?.variantId === transfer.variant_id &&
+        taken?.count === transfer.planned &&
+        after.known
+      ) {
+        const carried = after.slots.reduce(
+          (qty, item, i) =>
+            qty +
+            (i !== 44 && item && item[0] === transfer.variant_id
+              ? Number(item[1])
+              : 0),
+          0,
+        );
+        const missing = transfer.planned - carried;
+        if (missing > 0) {
+          const previous = changes.find(
+            (x) =>
+              x.variant === transfer.variant_id && x.state === "UNACCOUNTED",
+          );
+          if (previous) previous.qty = Math.max(previous.qty, missing);
+          else
+            changes.push({
+              variant: transfer.variant_id,
+              qty: missing,
+              state: "UNACCOUNTED",
+            });
+        }
+      }
       s.run(
         "update death_cases set after_json=? where id=?",
         JSON.stringify({ after, changes }),
@@ -286,20 +417,16 @@ export class DeathRecovery {
       );
       check(!changes.some((x) => x.state === "UNACCOUNTED"), "UNACCOUNTED");
       check(
-        !changes.length &&
-          JSON.stringify(prior.slots) === JSON.stringify(after.slots),
+        !changes.length && !prior.slots.at(-1) && !after.slots.at(-1),
         "INVENTORY_CHANGED",
       );
+      const slot = locate(prior, after, transfer);
       check(
-        !prior.window &&
-          !prior.slots.at(-1) &&
-          !w.bag &&
-          !task &&
-          !transfer &&
-          !s.one(
-            "select 1 from reservations union select 1 from survival_actions where state in ('INTENT','REVIEW') union select 1 from death_cases where id<>? and phase not in ('CLOSED','VERIFIED')",
-            id,
-          ),
+        !s.one(
+          "select 1 from survival_actions where state in ('INTENT','REVIEW') union select 1 from death_cases where id<>? and phase not in ('CLOSED','VERIFIED') union select 1 from tasks where status in ('RUNNING','REVIEW') and id<>?",
+          id,
+          transfer?.task_id ?? "",
+        ),
         "PENDING_WORK",
       );
       check(
@@ -307,20 +434,91 @@ export class DeathRecovery {
           JSON.stringify(snap([life.reserve])[0]),
         "RESERVE_CHANGED",
       );
-      s.run("update death_cases set phase='VERIFIED' where id=?", id);
+      let proof: CargoInspection | undefined;
+      if (transfer) {
+        check(
+          step?.confirmed_ms != null && transfer.phase !== "REVIEW" && !w.busy,
+          "ACK_UNKNOWN",
+        );
+        const deadline =
+          w.now() +
+          4 *
+            (w.c.timing.movementTimeoutMs +
+              w.c.timing.interactionTimeoutMs +
+              3000);
+        proof = {
+          task: transfer.task_id,
+          grant,
+          slot,
+          valid: () =>
+            valid() &&
+            w.now() < deadline &&
+            this.inside() &&
+            this.synced &&
+            this.spawned,
+        };
+        w.busy = true;
+        try {
+          await inspect(proof);
+        } finally {
+          if (this.id === id && this.current()) w.busy = false;
+        }
+        check(
+          proof.valid() &&
+            proof.finalize &&
+            !b.currentWindow &&
+            JSON.stringify(capture(w, b).slots) === JSON.stringify(after.slots),
+          "INVENTORY_CHANGED",
+        );
+      } else
+        check(
+          !prior.window &&
+            !w.bag &&
+            !task &&
+            !s.one("select 1 from reservations"),
+          "PENDING_WORK",
+        );
+      check(
+        valid() &&
+          this.inside() &&
+          b.health >= 18 &&
+          !life.danger &&
+          w.now() - life.hurt >= life.profile.health.stableMs,
+        "INTERRUPTED",
+      );
+      s.tx(() => {
+        const recovery = proof?.finalize?.();
+        check(
+          s.run(
+            "update death_cases set phase='VERIFIED',after_json=? where id=? and phase='RECONCILING'",
+            JSON.stringify({
+              after,
+              changes,
+              recovery: recovery && {
+                ...recovery,
+                slot: recovery.outcome === "IN_TRANSIT" ? slot + 9 : null,
+              },
+            }),
+            id,
+          ).changes === 1,
+          "STALE_PLAN",
+        );
+      });
       g.stop();
-      if (
+      const ticket: ResumeTicket | undefined =
         resume &&
         p.resumeAfterVerifiedDeath &&
         b.food === 20 &&
         !g.blocks.length
-      ) {
-        g.sessionIdentity = grant;
-        g.intent = true;
-      }
+          ? {
+              epoch: g.epoch,
+              grant,
+              task: w.bag ? transfer?.task_id : undefined,
+            }
+          : undefined;
       this.active = false;
       life.block = "";
-      return true;
+      return { ticket };
     } catch (err) {
       if (this.id === id && this.current())
         this.fail(

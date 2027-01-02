@@ -16,6 +16,7 @@ export async function confirmedPaperLeg(options: {
   take: boolean;
   returning?: boolean;
   restock?: boolean;
+  transport?: number;
   index: number;
   count: number;
   signal: AbortSignal;
@@ -28,7 +29,9 @@ export async function confirmedPaperLeg(options: {
   const win = bot.currentWindow,
     cap = a.slots.length;
   check(win && win.inventoryStart === cap && valid(), "WINDOW_MISMATCH");
-  const bag = cap + (options.restock ? 35 : 0);
+  const transport = options.transport ?? 0;
+  check(!take || transport === 0, "CARGO_MISMATCH");
+  const bag = cap + (options.restock ? 35 : transport);
   const port: ClickPort = {
     current: () => inspect(a),
     valid,
@@ -126,7 +129,7 @@ export async function confirmedPaperLeg(options: {
     port,
     cap,
     index,
-    0,
+    transport,
     count,
     take,
     AbortSignal.any([signal, AbortSignal.timeout(8000)]),
