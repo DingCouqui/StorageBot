@@ -4,12 +4,24 @@ import { config } from "../../src/config.js";
 import { classify } from "../../src/items/index.js";
 import {
   fields,
+  loginSync,
   mapped,
   exact,
   writeVersions,
   type ClickPort,
 } from "../../src/adapters/mineflayer.js";
 import type { Slots } from "../../src/world.js";
+it("waits for login position in either order and flags later corrections", () => {
+  for (const first of ["spawn", "forcedMove"] as const) {
+    const sync = loginSync();
+    expect(sync(first)).toBe("waiting");
+    expect(sync(first === "spawn" ? "forcedMove" : "spawn")).toBe("ready");
+    expect(sync("forcedMove")).toBe("correction");
+  }
+  const reconnect = loginSync();
+  expect(reconnect("forcedMove")).toBe("waiting");
+  expect(reconnect("forcedMove")).toBe("correction");
+});
 it("A01 A28 old and new item structures", () => {
   expect(writeVersions).toHaveLength(0);
   expect(

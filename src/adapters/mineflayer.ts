@@ -284,6 +284,19 @@ export const coords = (v: { x: number; y: number; z: number }): Pos => [
   Math.floor(v.y),
   Math.floor(v.z),
 ];
+// Mineflayer emits spawn on health and forcedMove on the teleport reply.
+// Neither event alone establishes the initial position for a new connection.
+export function loginSync() {
+  let spawned = false,
+    positioned = false;
+  return (event: "spawn" | "forcedMove") => {
+    if (event === "spawn") spawned = true;
+    else if (positioned) return "correction";
+    else positioned = true;
+    return spawned && positioned ? "ready" : "waiting";
+  };
+}
+
 export class Observer {
   session?: Survey;
   private topology?: Topology;
@@ -420,10 +433,17 @@ export class Observer {
         })
         .catch(stop);
     });
+    const sync = loginSync();
+    const begin = () => {
+      g.connected = true;
+      runLoop();
+    };
     bot.on("forcedMove", () => {
+      if (!current()) return;
+      const state = sync("forcedMove");
+      if (state === "ready") return begin();
       if (
-        !current() ||
-        !spawned ||
+        state === "waiting" ||
         !(g.armed || g.intent || w.resident?.awaitingDeathSurvey)
       )
         return;
@@ -518,8 +538,7 @@ export class Observer {
         return;
       }
       spawned = true;
-      g.connected = true;
-      runLoop();
+      if (sync("spawn") === "ready") begin();
     });
   }
   safe(b: Bot) {

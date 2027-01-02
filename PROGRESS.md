@@ -180,3 +180,11 @@ M6 · README.zh-CN.md、README.en-US.md、.github/workflows/verify.yml、tools/b
 - tests/e2e/api.test.ts、tools/browser.mjs 覆盖 A16、A21、A59、A61–A62 子项。旧版本提交返回 409，撤权断开私有订阅，过期玩家不能签发授权。Edge 模拟检查 390 × 844 视口、切换语言保留表单、撤销授权、逐行交付、任务确认和断线期间的库存变化。
 - tests/paper-web.ts、src/adapters/paper-sort.ts、package.json 提供 npm run test:paper:web。本次先 npm run web，使用本机 ViaProxy 连接 Paper 26.4.1，执行 paper-test 和 paper-sort observe --web。五桶只读盘点、中英文总览、库存接口所有在场变体数量一致。测试实例无管理员令牌与调度，背包基线一致，服务正常退出。未进行真实下单、授权写入或搬运。
 - python tools/check_contract.py（411 个双语键）、npm ci --prefer-offline --no-audit、npm run verify（11 单元、68 集成、9 端到端，共 88 项，含构建与五组演示）、npm run demo、npm run test:browser 通过。剩余联机项包括真实授权写入和管理员控制联调。移动布局使用 Edge 窄视口，未使用手机真机。
+
+## M5 · Paper 网页交付与断线恢复
+
+- 本机专用 Paper 26.4.1 经 ViaProxy，使用私有仓库配置和独立测试角色。先执行登录探测，再在 Edge 管理页等待完整盘点并启用搬运。领取旧订单后，两只输出箱经间隔复读释放。固定箱、动态箱预览均无物品点击，提交均返回 202。
+- 固定箱订单 6 次点击均确认。动态箱订单在取出确认、关窗且光标为空时断开，重连出现 PAUSE。网页恢复后重新核验在途物品，重新授权后只执行 2 次投放点击。独立角色领取并复开两只箱子，核对数量及清空状态。联机脚本使用本机私有数据，未加入默认测试。
+- src/adapters/mineflayer.ts 在每次连接等待 spawn 和首次 forcedMove 后启动盘点，避免把晚到的首次定位当作搬运期间的位置纠正。tests/unit/protocol.test.ts 覆盖两种顺序和重复定位，运行 npm run test:unit。
+- 修复后重复动态订单。同一进程内在 3 次取货点击全部确认后断线，重连后先以未授权写入状态复查 10 个容器，自动核验恢复后仅执行 2 次投放点击。订单 DELIVERED，无残留预留和未确认点击，SQLite 完整性与外键检查通过。最后一单留在动态箱待领取。尚未联机验证点击回执丢失或死亡恢复。
+- python tools/check_contract.py、npm ci --prefer-offline --no-audit、npm run verify（12 单元、68 集成、9 端到端，共 89 项及五组演示）、npm run demo、npm run test:browser 通过。
